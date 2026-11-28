@@ -700,6 +700,9 @@ class Pg:
             ]
         }
 
+    def read_table(self, tenant):
+        return self.name
+
     def search(self, q, vector, mode, depth):
         from psycopg.types.json import Jsonb
 
@@ -722,6 +725,6 @@ class Pg:
         reader = self.readers[q["tenant"]]
         reader.execute("SET hnsw.iterative_scan = strict_order")
         return reader.execute(
-            f"SELECT id,page FROM {self.name} WHERE {where} ORDER BY {order} LIMIT %s",
+            f"SELECT id,page FROM {self.read_table(q['tenant'])} WHERE {where} ORDER BY {order} LIMIT %s",
             [*args, depth],
         ).fetchall()

@@ -60,6 +60,8 @@ def main():
         if pdf_migration
         else [("a", channel) for channel in ("lexical", "dense", "hybrid")]
     )
+    if receipt.get("scope") == "partitioned-passage-serving":
+        cells = [(gen, channel) for gen, channel in cells if gen == "b"]
     for gen, channel in cells:
         ranking = json.loads(
             (args.result / f"{gen}-original-{channel}.json").read_text()

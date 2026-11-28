@@ -277,3 +277,17 @@ During offline preparation, the worker checks the PDF text layer first. Pages wi
 On Wolfspider, both fallback paths returned identical text and extraction labels for 23 OfficeQA pages from 13 PDFs, including one page with missing publisher text. Alternating the order of the two paths on the same pages, text selection and fallback took 1.111 s in total via HTTP and 0.011 s via direct lookup. The mean saving was 48 ms per fallback page. This measurement covers text selection and fallback only.
 
 Additional inference endpoints can assist offline preparation. On the corpus host, run `pdf_archive_inputs.py` with the primary worker's data, workload, source references, replay catalog and release digest. Set `--models` to a loopback SSH forward to the second endpoint, `--assist-inputs` to the primary inputs directory, and `--out` to a separate staging directory on the same volume. Give each helper its own output directory, `--embedding-cache` and `--assist-name`. Per-PDF locks on the corpus host assign disjoint work, and shared staging lets another helper recover an interrupted publication. The helper verifies the frozen representation identity, processes the largest remaining PDFs first, and publishes both checked shards before each receipt. Only the primary finalizes the manifest. Helper receipts record the worker label in `preparation_worker`. The timed database trials run on the primary host.
+
+### PostgreSQL passage serving with tenant partitions
+
+This serving-only control uses the frozen passage shards and query embeddings. A list partition holds each tenant's rows. Readers log in with distinct PostgreSQL roles and query their own partition. Setup checks that each role can read its leaf and receives a permission error for the parent and every sibling. The partitioned indexes cover lexical search, cosine HNSW and the three JSONB filter fields. The runner uses the shared search, fusion and eligibility checks at depth 100 and scores the top 20 pages. It checkpoints every timed query and preserves the six ranking files for comparison. Setup time is outside the serving measurement.
+
+Use a dedicated PostgreSQL database with the pinned pgvector image and an owner connection. Pass the password through libpq's environment or password file. Keep the database and output directory together for resume.
+
+```sh
+python "$EVAL/postgres_partition_serving.py" --endpoint "$PG_DSN" \
+  --corpus "$PRIVATE/full/inputs" --workload "$WORKLOAD" --out "$PRIVATE/partition-serving"
+python "$EVAL/original_recall.py" --data "$OFFICEQA" --result "$PRIVATE/partition-serving"
+```
+
+The full-corpus shared-table RLS attempt inserted 290,936 image rows and 3,901,463 passage rows. Its post-cutover lexical replay was deferred. A tenant-role plan selected a parallel sequential scan for a representative query. The owner plan with an explicit tenant predicate used GIN. The RLS attempt has no complete post-cutover latency or quality result. The partition control measures a separate physical design and access policy.
