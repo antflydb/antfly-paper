@@ -34,6 +34,8 @@ database.
 
 We present Antfly, an open-source (Apache-2.0) inference-native polymorphic
 database that treats inference-derived artifacts as database-managed state.
+Antfly runs the pipelines that build these representations and serves
+queries over the results.
 Each artifact is bound to its source version, producer configuration and
 model revision. A durable producer graph provides replay, dependency tracking
 and explicit readiness. Documents, text, vectors, graph relationships and
@@ -95,7 +97,7 @@ successors made those pipelines declarative, with dependency graphs, tests,
 lineage and deploys. Inference-derived data needs that discipline too, which
 we call \emph{inference engineering}. It also needs three things those tools
 never had to solve: invalidation per row rather than per table,
-model-revision fencing, and permissions carried through every derived output.
+rejecting work built from an outdated source or model, and permissions carried through every derived output.
 An external orchestrator can provide these guarantees, but only if the
 database exposes and enforces the contracts they depend on: publication
 conditioned on the source version, so superseded work cannot land; serving
@@ -119,8 +121,8 @@ The category is defined by ownership, not placement.
 
 \paragraph{Contribution.} Antfly makes the correctness contract of inference
 engineering explicit and reusable. It turns heterogeneous model outputs from
-externally coordinated pipeline artifacts into replayable, version-fenced,
-permission-aware derived state, shared across data models through one
+externally coordinated pipeline artifacts into replayable,
+permission-aware derived state that is bound to source and model versions, shared across data models through one
 document identity.
 
 %--------------------------------------------------------------------------
@@ -140,7 +142,11 @@ entities, redact. The declarations form a dependency graph from source
 documents through intermediate artifacts to indexes. The producer graph is a
 declarative inference pipeline that the database owns and runs: the
 inference-engineering counterpart of a dbt project, with replay, readiness
-and revision fencing built in.
+and a rule that work built from an outdated source or model is discarded
+rather than published. A producer graph is to inference-derived state what
+\texttt{CREATE INDEX} is to a B-tree: a declaration whose build and upkeep the
+database owns, except that the structures it builds are representations
+made by models.
 
 \paragraph{Identity and validity.} Every artifact carries a fingerprint,
 which decides when it must be recomputed, and a publication guard, which
@@ -184,6 +190,15 @@ is restored from committed data.
 \paragraph{Readiness.} Each index reports separately whether it is safe to
 query and whether it is complete. Unfinished upstream work, such as a scan
 not yet read, cannot be reported as done.
+
+\paragraph{Operability.} Because the database runs the pipeline, it is also
+where an operator looks when the pipeline fails. Each index reports queryable
+and complete coverage. Each document's artifacts record the route taken, the
+producer generation and the last error. Persistent failures appear in a
+repair queue rather than in worker logs, and reprocessing is a resumable job.
+Administrators can inspect a named index's stored artifacts, including their
+generation, recipe and policy, through a route that tenant credentials cannot
+reach.
 
 \paragraph{Consistency models.} Each write chooses one of two consistency
 models (Table~\ref{tab:consistency}). Separately, it chooses how long the
@@ -379,6 +394,11 @@ the same argument about the copies created by inference pipelines.
     what moves into the database is the lifecycle, not the GPU. Independent
     scaling and fault isolation, the real strengths of pipelines, survive the
     move.
+  \item \textbf{Debugging moves into the database.} Owning the pipeline
+    makes the database the place operators debug model work. Its inspection,
+    from coverage and per-artifact errors to repair queues, has to match what
+    a workflow engine offers, or an easier pipeline to run becomes a harder
+    one to fix.
   \item \textbf{Availability versus safety.} Protected tables fail closed
     while privacy backfills run.
   \item \textbf{Combining permissions.} Row filters from every matching scope and
@@ -413,7 +433,8 @@ Python and the PostgreSQL adapter 42, plus 309 for its outbox service.
 We counted physical lines containing code in the frozen trial sources,
 including declarations and embedded SQL. The shared frontend and model
 access accounted for another 125 lines on each side. We excluded benchmark
-code, including 109 lines of administrator inspection on Antfly.
+code, including 109 lines that call Antfly's administrator inspection route
+as an acceptance oracle.
 On both systems, committed artifacts survived restart without another
 model call, a held update converged after restart, and protected text
 passed the fixture's checks at the embedding and query boundaries~\cite{antfly-paper-repo}.
