@@ -278,6 +278,19 @@ On Wolfspider, both fallback paths returned identical text and extraction labels
 
 Additional inference endpoints can assist offline preparation. On the corpus host, run `pdf_archive_inputs.py` with the primary worker's data, workload, source references, replay catalog and release digest. Set `--models` to a loopback SSH forward to the second endpoint, `--assist-inputs` to the primary inputs directory, and `--out` to a separate staging directory on the same volume. Give each helper its own output directory, `--embedding-cache` and `--assist-name`. Per-PDF locks on the corpus host assign disjoint work, and shared staging lets another helper recover an interrupted publication. The helper verifies the frozen representation identity, processes the largest remaining PDFs first, and publishes both checked shards before each receipt. Only the primary finalizes the manifest. Helper receipts record the worker label in `preparation_worker`. The timed database trials run on the primary host.
 
+### Full database comparison with prepared embeddings
+
+Reuse the completed input manifest, per-PDF shards and query vectors on the benchmark host. The following command runs the shared-vector migration and serving trials. The partitioned PostgreSQL passage control is described below.
+
+```sh
+python "$EVAL/pdf_archive_campaign.py" --frozen-vectors \
+  --engines antfly lance opensearch vespa --inputs "$INPUTS" --data "$OFFICEQA" \
+  --workload "$WORKLOAD" --binary "$ANTFLY_BIN" --models-dir "$MODELS_DIR" \
+  --out "$PRIVATE/frozen-vector-results" --state "$DB_STATE"
+```
+
+The runner verifies the prepared shard checksums before loading either index. The Antfly adapter writes the vectors through an external embedding index. The trial includes batch submission, indexing, searchable coverage and application cutover. The native PDF fixture exercises pipeline configuration and native alias cutover separately. Acknowledged row counts appear in each attempt's `rankings/a-write-progress.json` and `rankings/b-write-progress.json`.
+
 ### PostgreSQL passage serving with tenant partitions
 
 This serving-only control uses the frozen passage shards and query embeddings. A list partition holds each tenant's rows. Readers log in with distinct PostgreSQL roles and query their own partition. Setup checks that each role can read its leaf and receives a permission error for the parent and every sibling. The partitioned indexes cover lexical search, cosine HNSW and the three JSONB filter fields. The runner uses the shared search, fusion and eligibility checks at depth 100 and scores the top 20 pages. It checkpoints every timed query and preserves the six ranking files for comparison. Setup time is outside the serving measurement.

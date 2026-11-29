@@ -15,6 +15,7 @@ from pathlib import Path
 from corpus import MIGRATION_EMBEDDER, archive_embed, chunk_rows
 from engines import Antfly, Lance, OpenSearch, Pg, Vespa
 from evidence import fuse, is_pdf_migration, score_pages
+from native_documents import publish
 
 
 def observations(
@@ -400,7 +401,27 @@ def main():
             )
         return None
 
-    count = load(a, a_inputs, "a", pdf_migration, live_rows=source("a"))
+    def write_progress(generation, expected):
+        last = 0.0
+
+        def record(count):
+            nonlocal last
+            now = time.monotonic()
+            if count == expected or now - last >= 30:
+                publish(
+                    args.out / f"{generation}-write-progress.json",
+                    {"acknowledged_rows": count, "expected_rows": expected},
+                )
+                last = now
+
+        return record
+
+    cached_pdf = pdf_migration and not args.pdf_models
+    report_a = write_progress("a", manifest["counts"]["a_rows"]) if cached_pdf else None
+    report_b = write_progress("b", manifest["counts"]["b_rows"]) if cached_pdf else None
+    count = load(
+        a, a_inputs, "a", pdf_migration, live_rows=source("a"), progress=report_a
+    )
     a.finish()
     if pdf_migration:
         if count != manifest["counts"]["a_rows"]:
@@ -475,6 +496,12 @@ def main():
         "write_call_seconds": 0.0,
     }
     progress = []
+
+    def record_b(count):
+        progress.append([time.monotonic() - start, count])
+        if report_b:
+            report_b(count)
+
     with ThreadPoolExecutor(1) as pool:
         future = pool.submit(traffic, start)
         try:
@@ -499,9 +526,7 @@ def main():
                     replacement=manifest.get("embedding_b", MIGRATION_EMBEDDER),
                     batch_size=args.b_batch_size,
                     batch_log=batch_log,
-                    progress=lambda count: progress.append(
-                        [time.monotonic() - start, count]
-                    ),
+                    progress=record_b,
                 )
             expected_b = manifest["counts"]["b_rows"] if pdf_migration else count
             if completed != expected_b:
@@ -576,6 +601,8 @@ def main():
     if args.b_batch_size:
         receipt["b_batch_size"] = args.b_batch_size
         receipt["after_last_ack_seconds"] = elapsed - writes
+    if cached_pdf:
+        receipt["input_mode"] = "frozen-pdf-vectors-v1"
     if args.pdf_models:
         receipt["migration"] = (
             "live remote PDF fetch, extraction, chunking, embedding and indexing; application cutover"

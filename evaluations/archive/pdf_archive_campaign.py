@@ -364,7 +364,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("binary", "models-dir", "data", "workload", "inputs", "out", "state"):
         parser.add_argument("--" + name, type=Path, required=True)
-    parser.add_argument("--engines", nargs="+", choices=ENGINES, default=ENGINES)
+    parser.add_argument("--engines", nargs="+", choices=ENGINES)
+    parser.add_argument(
+        "--frozen-vectors",
+        action="store_true",
+        help="load saved document and query vectors for matched database trials",
+    )
     parser.add_argument(
         "--probe",
         type=int,
@@ -377,6 +382,19 @@ def main():
     parser.add_argument("--native-plan", action="store_true")
     parser.add_argument("--replay-catalog", type=Path)
     args = parser.parse_args()
+    if args.engines is None:
+        args.engines = ENGINES[:-1] if args.frozen_vectors else ENGINES
+    if args.frozen_vectors and (
+        "antfly-native" in args.engines
+        or args.native_plan
+        or args.pdf_models
+        or args.pdf_refs
+        or args.replay_catalog
+        or args.application_reader
+    ):
+        parser.error(
+            "--frozen-vectors requires matched engines and precomputed inputs only"
+        )
     if args.native_plan and list(args.engines) != ["antfly-native"]:
         parser.error("a native-only plan requires --engines antfly-native")
     manifest_path = args.inputs / (
@@ -428,6 +446,10 @@ def main():
             "probe": args.probe,
             "traffic_protocol": "scheduled-a-reads-v2",
         }
+        if args.frozen_vectors:
+            if any((args.inputs / g / "chunks.jsonl").exists() for g in ("a", "b")):
+                raise ValueError("unexpected alternate vector shard input")
+            identity["timing"] = "frozen-pdf-vectors-v1"
         if args.pdf_models:
             identity["timing"] = "live-pdf-pipeline-v1"
         cohort = args.out / "cohort.json"

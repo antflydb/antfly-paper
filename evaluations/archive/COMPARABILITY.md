@@ -108,11 +108,9 @@ Two preliminary trials on an external database volume stopped at the client conc
 
 ## Full PDF deployment comparison
 
-The primary pair is native Antfly and an application-managed PostgreSQL/pgvector deployment with row-level security. Both start with the same versioned PDFs and use EmbeddingGemma 2 for page-image A and text-passage B, the same query vectors, token target and publisher-replay fallback. The image index serves dense queries. The passage index supports lexical, dense and hybrid queries. Each database enforces tenant scope. This measures the two deployments as built. Database internals, transport, producer placement and batching can all contribute to a timing difference.
+The full-corpus database timing uses the same frozen image vectors, passage vectors, passage text, tenant views and query embeddings across engines. Antfly accepts external vectors with scoped API keys and `sync_level=write`. The build clock includes database ingestion and searchable publication. Generation A serves dense queries during replacement. Coverage and a scoped B query gate the application route change. The partitioned PostgreSQL control measures B serving separately. The partial PostgreSQL RLS and native Antfly PDF runs have separate records.
 
-Both clients run one complete serving-only cycle over the evolved queries, then cycle through them at two scheduled arrivals per second during replacement, with eight in-flight slots. Latency starts at scheduled arrival and includes dispatch delay. Coverage and a scoped B query gate cutover. The controller stops offering A reads and drains outstanding reads before switching. Thus a passing trial demonstrates continued A service during the build and successful B service after the switch. The report records completed, missed, dropped, empty and ineligible reads, cited-page returns, and successful-read p95. Earlier native closed-loop traffic has a separate receipt and cannot supply the paired p95. Use a fresh output cohort for this schedule.
-
-The application-managed Antfly arm remains available for a producer-placement control. OpenSearch, Vespa and LanceDB give separate evidence about retrieval and access enforcement. The PostgreSQL full-corpus reference is a batch producer. The smaller transactional outbox experiment provides the crash/replay evidence.
+Use the native PDF fixture for claims about configuration, remote objects, extraction, chunking and native alias cutover. It exercises the database-managed pipeline. The large shared-vector experiment measures the application-routed migration and serving workload. The smaller transactional outbox experiment provides crash/replay evidence.
 
 ### Write-path diagnostic
 
