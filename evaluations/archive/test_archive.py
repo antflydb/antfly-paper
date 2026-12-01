@@ -17,6 +17,66 @@ from pdf_archive_inputs import bind_ocr_schedule
 
 
 class ArchiveTests(unittest.TestCase):
+    def test_frozen_trial_binds_preparation_and_serving_binaries(self):
+        import pdf_archive_campaign as campaign
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            prep = root / "prep"
+            server = root / "serve"
+            for binary, version in [(prep, "0.3.3"), (server, "0.3.8-rc.5")]:
+                binary.write_text(f"#!/bin/sh\necho 'antfly {version} (test)'\n")
+                binary.chmod(0o700)
+            for key in ("data", "inputs", "workload", "models-dir", "state"):
+                (root / key).mkdir()
+            inputs = root / "inputs"
+            (inputs / "receipts").mkdir()
+            digests = {}
+            for gen in ("a", "b"):
+                docs = inputs / gen / "documents"
+                docs.mkdir(parents=True)
+                shard = docs / "one.jsonl"
+                shard.write_text("{}\n")
+                digests[gen] = campaign.sha256_file(shard)
+            (inputs / "receipts/one.json").write_text(json.dumps({"sha256": digests}))
+            (inputs / "queries.json").write_text("[]")
+            dataset = root / "data/dataset-manifest.json"
+            dataset.write_text("{}")
+            manifest = {
+                "representations": "pdf-images-to-passages-v2",
+                "subject": campaign.sha256_file(prep),
+                "acquisition_sha256": campaign.sha256_file(dataset),
+                "workload_sha256": {},
+                "counts": {"documents": 1},
+            }
+            (inputs / "manifest.json").write_text(json.dumps(manifest))
+            args = [
+                "runner",
+                "--frozen-vectors",
+                "--engines",
+                "antfly",
+                "--binary",
+                str(server),
+                "--preparation-binary",
+                str(prep),
+                "--runtime-version",
+                "0.3.8-rc.5",
+            ]
+            for key in ("data", "inputs", "workload", "models-dir", "out", "state"):
+                args.extend(["--" + key, str(root / key)])
+            with patch("sys.argv", args), patch.object(campaign, "run_subject") as run:
+                self.assertEqual(campaign.main(), 0)
+                run.assert_called_once()
+                cohort = json.loads((root / "out/cohort.json").read_text())
+                self.assertEqual(cohort["runtime_sha256"], campaign.sha256_file(server))
+                self.assertEqual(cohort["preparation_sha256"], manifest["subject"])
+                server.write_text(server.read_text() + "# rebuilt\n")
+                with self.assertRaisesRegex(ValueError, "different cohort"):
+                    campaign.main()
+                prep.write_text(prep.read_text() + "# rebuilt\n")
+                with self.assertRaisesRegex(ValueError, "differs from preparation"):
+                    campaign.main()
+
     def test_helper_stops_before_primary_and_resumes_partial_import(self):
         from pdf_archive_inputs import (
             assist_has_room,

@@ -24,12 +24,12 @@ SCRIPTS = Path(__file__).resolve().parent
 ENGINES = ("antfly", "lance", "postgres", "opensearch", "vespa", "antfly-native")
 
 
-def archive_binary_digest(binary):
-    version = subprocess.check_output(
+def archive_binary_digest(binary, version="0.3.3"):
+    observed = subprocess.check_output(
         [binary, "--version"], text=True, stderr=subprocess.STDOUT
     )
-    if not version.startswith("antfly 0.3.3 "):
-        raise ValueError("expected the pinned v0.3.3 runtime")
+    if not observed.startswith(f"antfly {version} "):
+        raise ValueError(f"expected the pinned v{version} runtime")
     return sha256_file(binary)
 
 
@@ -381,7 +381,17 @@ def main():
     parser.add_argument("--pdf-refs", type=Path)
     parser.add_argument("--native-plan", action="store_true")
     parser.add_argument("--replay-catalog", type=Path)
+    parser.add_argument("--runtime-version", default="0.3.3")
+    parser.add_argument(
+        "--preparation-binary",
+        type=Path,
+        help="original v0.3.3 executable when testing a later release on frozen vectors",
+    )
     args = parser.parse_args()
+    if args.runtime_version != "0.3.3" and not args.preparation_binary:
+        parser.error("a different runtime requires the original preparation binary")
+    if args.preparation_binary and not args.frozen_vectors:
+        parser.error("separate preparation and serving binaries require frozen vectors")
     if args.engines is None:
         args.engines = ENGINES[:-1] if args.frozen_vectors else ENGINES
     if args.frozen_vectors and (
@@ -406,7 +416,13 @@ def main():
         manifest.get("reader") == "officeqa-publisher-replay-v1"
     ):
         raise ValueError("native reader must match the declared cohort")
-    verify_representation_manifest(manifest, archive_binary_digest(args.binary))
+    runtime_digest = archive_binary_digest(args.binary, args.runtime_version)
+    preparation_digest = (
+        archive_binary_digest(args.preparation_binary)
+        if args.preparation_binary
+        else runtime_digest
+    )
+    verify_representation_manifest(manifest, preparation_digest)
     if (
         sha256_file(args.data / "dataset-manifest.json")
         != manifest["acquisition_sha256"]
@@ -446,6 +462,10 @@ def main():
             "probe": args.probe,
             "traffic_protocol": "scheduled-a-reads-v2",
         }
+        if args.preparation_binary:
+            identity["runtime_version"] = args.runtime_version
+            identity["runtime_sha256"] = runtime_digest
+            identity["preparation_sha256"] = preparation_digest
         if args.frozen_vectors:
             if any((args.inputs / g / "chunks.jsonl").exists() for g in ("a", "b")):
                 raise ValueError("unexpected alternate vector shard input")

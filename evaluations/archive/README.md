@@ -289,6 +289,18 @@ python "$EVAL/pdf_archive_campaign.py" --frozen-vectors \
   --out "$PRIVATE/frozen-vector-results" --state "$DB_STATE"
 ```
 
+To repeat the full Antfly and PostgreSQL database comparison on a newer Antfly release, use a fresh results directory and database volume. Supply the executable that originally prepared the corpus so the runner can check its digest against the frozen manifest.
+
+```sh
+python "$EVAL/pdf_archive_campaign.py" --frozen-vectors --engines antfly postgres \
+  --inputs "$INPUTS" --data "$OFFICEQA" --workload "$WORKLOAD" \
+  --binary "$RC5_BIN" --runtime-version 0.3.8-rc.5 \
+  --preparation-binary "$V033_BIN" --models-dir "$MODELS_DIR" \
+  --out "$PRIVATE/rc5-pair-results" --state "$DB_STATE"
+```
+
+The [full-corpus evidence report](observations/officeqa-pdf-full.md) records the input counts and terminal outcomes of earlier attempts.
+
 The runner verifies the prepared shard checksums before loading either index. The Antfly adapter writes the vectors through an external embedding index. The trial includes batch submission, indexing, searchable coverage and application cutover. The native PDF fixture exercises pipeline configuration and native alias cutover separately. Acknowledged row counts appear in each attempt's `rankings/a-write-progress.json` and `rankings/b-write-progress.json`.
 
 ### PostgreSQL passage serving with tenant partitions
