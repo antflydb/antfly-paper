@@ -4,7 +4,6 @@ import argparse
 import hashlib
 import json
 import math
-import threading
 import time
 import uuid
 from collections import Counter
@@ -12,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
 
+from arrival_schedule import TRAFFIC_PROTOCOL, arrival_window
 from corpus import MIGRATION_EMBEDDER, archive_embed, chunk_rows
 from engines import Antfly, Lance, OpenSearch, Pg, Vespa
 from evidence import fuse, is_pdf_migration, score_pages
@@ -51,7 +51,7 @@ def observations(
 
 
 def scheduled_reads(
-    engine, probes, gold, args, mode, start, stop, limit=None, *, compact=False
+    engine, probes, gold, args, mode, start, window, limit=None, *, compact=False
 ):
     """Eight in-flight slots; each arrival is timed from its scheduled instant."""
     eligible = {q["id"]: set(gold[q["id"]]["eligible"]) for q in probes}
@@ -61,6 +61,7 @@ def scheduled_reads(
         dispatched = time.monotonic() - start
         stages = {}
         row = dict(
+            slot=i,
             arrival=i / args.qps,
             dispatched=dispatched,
             id=q["id"],
@@ -88,7 +89,7 @@ def scheduled_reads(
     with ThreadPoolExecutor(max_workers=8) as workers:
         i = 0
         while limit is None or i < limit:
-            if stop.wait(max(0, start + i / args.qps - time.monotonic())):
+            if not window.wait_for_slot(i, start + i / args.qps):
                 break
             for job in pending.copy():
                 if job.done():
@@ -99,6 +100,7 @@ def scheduled_reads(
             else:
                 observed.append(
                     {
+                        "slot": i,
                         "arrival": i / args.qps,
                         "id": probes[i % len(probes)]["id"],
                         "error": "load generator at concurrency limit",
@@ -253,11 +255,50 @@ def replay(
             "queries": len(times),
             "p95_seconds": sorted(times)[math.ceil(0.95 * len(times)) - 1],
         }
+        if getattr(args, "profile_latency", False) and phase == "after-schema-change":
+            ordered = sorted(
+                zip(times, selected, strict=True), key=lambda item: item[0]
+            )
+            samples = []
+            for pct in (50, 95, 99):
+                seconds, query = ordered[math.ceil(pct * len(times) / 100) - 1]
+                samples.append(
+                    {"percentile": pct, "seconds": seconds, "id": query["id"]}
+                )
+            by_mode[label]["profile_probes"] = samples
         if phase != "original":
             by_mode[label]["quality"] = score_pages(
                 {q["id"]: gold[q["id"]] for q in selected}, rankings, args.k
             )
     return by_mode
+
+
+def profile_latency_probes(out, results, queries, engines, depth):
+    """Profile the same scoped queries after the measured workload has finished."""
+    by_id = {q["id"]: q for q in queries}
+    with (out / "latency-profiles.jsonl").open("x") as stream:
+        for label, cell in results.items():
+            for sample in cell.get("profile_probes", []):
+                gen, _, mode = label.partition("-after-schema-change-")
+                query = by_id[sample["id"]]
+                channels = ("lexical", "dense") if mode == "hybrid" else (mode,)
+                for channel in channels:
+                    for profiled in (False, True, True, False):
+                        row = dict(
+                            sample, cell=label, channel=channel, profiled=profiled
+                        )
+                        try:
+                            start = time.monotonic()
+                            response = engines[gen].query(
+                                query, query[gen], channel, depth, profile=profiled
+                            )
+                            row["repeat_seconds"] = time.monotonic() - start
+                            row["hits"] = len(response["hits"]["hits"])
+                            if profiled:
+                                row["profile"] = response["profile"]
+                        except Exception as exc:
+                            row["error"] = type(exc).__name__
+                        stream.write(json.dumps(row) + "\n")
 
 
 def main():
@@ -301,11 +342,14 @@ def main():
         help="replay A with disjunctive English lexemes after timing",
     )
     p.add_argument("--b-batch-size", type=int, choices=(128, 512, 2048))
+    p.add_argument("--profile-latency", action="store_true")
     p.add_argument("--application-reader")
     p.add_argument("--pdf-models")
     p.add_argument("--pdf-refs", type=Path)
     p.add_argument("--replay-catalog", type=Path)
     args = p.parse_args()
+    if args.profile_latency and (args.engine != "antfly" or args.original_only):
+        p.error("latency profiles require an Antfly migration")
     if args.b_batch_size and (
         args.engine not in ("antfly", "lance")
         or args.pdf_models
@@ -471,7 +515,6 @@ def main():
         if not a_ranks[probe["id"]]:
             raise ValueError(f"chosen readiness probe already empty on A ({channel})")
     eligible = {q["id"]: set(gold[q["id"]]["eligible"]) for q in probes}
-    stop = threading.Event()
 
     def traffic(start, limit=None):
         return scheduled_reads(
@@ -481,28 +524,29 @@ def main():
             args,
             traffic_mode,
             start,
-            stop,
+            window,
             limit,
             compact=pdf_migration,
         )
 
-    baseline = traffic(time.monotonic(), len(probes))
-    start = time.monotonic()
-    model_metrics = {
-        "model_batches": 0,
-        "model_seconds": 0.0,
-        "embedded_chunks": 0,
-        "write_batches": 0,
-        "write_call_seconds": 0.0,
-    }
-    progress = []
+    with arrival_window() as window, ThreadPoolExecutor(1) as pool:
+        baseline = traffic(time.monotonic(), len(probes))
+        start = time.monotonic()
+        model_metrics = {
+            "model_batches": 0,
+            "model_seconds": 0.0,
+            "embedded_chunks": 0,
+            "write_batches": 0,
+            "write_call_seconds": 0.0,
+        }
+        progress = []
 
-    def record_b(count):
-        progress.append([time.monotonic() - start, count])
-        if report_b:
-            report_b(count)
+        def record_b(count):
+            progress.append([time.monotonic() - start, count])
+            if report_b:
+                report_b(count)
 
-    with ThreadPoolExecutor(1) as pool:
+        scheduled = 0
         future = pool.submit(traffic, start)
         try:
             if isinstance(b, Antfly):
@@ -545,10 +589,11 @@ def main():
                 require_hits=True,
             )
             elapsed = time.monotonic() - start
+            scheduled = math.ceil(elapsed * args.qps)
         finally:
-            stop.set()
+            window.close(scheduled)
             observed = future.result()
-    observed = [row for row in observed if row["arrival"] < elapsed]
+    observed = [row for row in observed if row["slot"] < scheduled]
     switch = time.monotonic()
     active, encoder = b, "b"
     first_hits = observations(
@@ -584,12 +629,12 @@ def main():
         if args.engine == "antfly"
         else "adapter default",
         "baseline_traffic": baseline,
-        "traffic_protocol": "scheduled-a-reads-v2",
+        "traffic_protocol": TRAFFIC_PROTOCOL,
         "traffic_concurrency": 8,
         "traffic": observed,
         "acknowledged_rows_over_time": progress,
         "model_metrics": model_metrics,
-        "scheduled_arrivals": math.ceil(elapsed * args.qps),
+        "scheduled_arrivals": scheduled,
         "results": results,
         "migration": (
             "shared B inference, checked against frozen vectors"
@@ -632,6 +677,8 @@ def main():
     if isinstance(b, Antfly):
         receipt["antfly_evolved_schema"] = b.schema(evolved=True)
     (args.out / "result.json").write_text(json.dumps(receipt, indent=2))
+    if args.profile_latency:
+        profile_latency_probes(args.out, results, queries, {"a": a, "b": b}, args.depth)
     missed = max(0, receipt["scheduled_arrivals"] - len(observed))
     return int(
         bool(

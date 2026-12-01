@@ -15,6 +15,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from urllib.request import urlopen
 
+from arrival_schedule import TRAFFIC_PROTOCOL
 from dataset import sha256_file
 from engines import call
 from native_documents import publish
@@ -120,6 +121,8 @@ def run_subject(args, engine, out, state):
                 call(url + "/db/v1/tables", "GET", auth=env["ARCHIVE_ANTFLY_AUTH"])
 
             options = ["--access", "api_key"]
+            if engine == "antfly" and getattr(args, "profile_latency", False):
+                options.append("--profile-latency")
         elif engine == "lance":
             url = str(state / "db")
 
@@ -381,6 +384,11 @@ def main():
     parser.add_argument("--pdf-refs", type=Path)
     parser.add_argument("--native-plan", action="store_true")
     parser.add_argument("--replay-catalog", type=Path)
+    parser.add_argument(
+        "--profile-latency",
+        action="store_true",
+        help="repeat and profile selected Antfly queries after scoring",
+    )
     parser.add_argument("--runtime-version", default="0.3.3")
     parser.add_argument(
         "--preparation-binary",
@@ -460,7 +468,7 @@ def main():
         identity = {
             "prepared_sha256": fingerprint.hexdigest(),
             "probe": args.probe,
-            "traffic_protocol": "scheduled-a-reads-v2",
+            "traffic_protocol": TRAFFIC_PROTOCOL,
         }
         if args.preparation_binary:
             identity["runtime_version"] = args.runtime_version

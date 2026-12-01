@@ -8,9 +8,13 @@ from pathlib import Path
 from native_documents import publish
 
 
+def p95(values):
+    ordered = sorted(values)
+    return ordered[(95 * len(ordered) - 1) // 100] if ordered else None
+
+
 def traffic_summary(rows, expected):
     ok = [r for r in rows if "latency" in r and not r.get("error")]
-    times = sorted(r["latency"] for r in ok)
     scored = [r for r in ok if "cited_page_returned" in r]
     return {
         "scheduled": expected,
@@ -25,7 +29,15 @@ def traffic_summary(rows, expected):
         "ineligible_pages": sum(r.get("ineligible", 0) for r in ok),
         "citation_scored": len(scored),
         "returned_citation": sum(r["cited_page_returned"] for r in scored),
-        "p95_seconds": times[(95 * len(times) - 1) // 100] if times else None,
+        "p95_seconds": p95(r["latency"] for r in ok),
+        "dispatch_lag_p95_seconds": p95(
+            r["dispatched"] - r["arrival"] for r in ok if "dispatched" in r
+        ),
+        "dispatch_to_completion_p95_seconds": p95(
+            r["completed"] - r["dispatched"]
+            for r in ok
+            if "dispatched" in r and "completed" in r
+        ),
     }
 
 
@@ -128,6 +140,12 @@ def summarize(root):
                 trial["traffic_protocol"] = result.get(
                     "traffic_protocol", "scheduled-a-reads-v1"
                 )
+                if "b_ready_seconds" in result:
+                    trial["migration"]["dispatched_at_or_after_readiness"] = sum(
+                        r["dispatched"] >= result["b_ready_seconds"]
+                        for r in result["traffic"]
+                        if "dispatched" in r
+                    )
                 trial["scheduled_arrivals"] = result["scheduled_arrivals"]
                 trial["observed_arrivals"] = len(result["traffic"])
                 trial["live_p95_seconds"] = trial["migration"]["p95_seconds"]

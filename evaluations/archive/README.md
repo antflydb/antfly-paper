@@ -299,6 +299,8 @@ python "$EVAL/pdf_archive_campaign.py" --frozen-vectors --engines antfly postgre
   --out "$PRIVATE/rc5-pair-results" --state "$DB_STATE"
 ```
 
+Traffic protocol `scheduled-a-reads-v3` schedules a read every half second at the default load. Candidate readiness closes the schedule at an exclusive slot index. The dispatcher accounts for each earlier slot and waits for submitted reads against A before switching to B. Receipts record actual dispatch time and latency from the scheduled arrival. On macOS the dispatcher uses a kqueue deadline timer to limit wakeup coalescing. The aggregate report includes arrival-to-dispatch and dispatch-to-completion p95 and counts reads dispatched at or after readiness separately. Pass `--profile-latency` to repeat the median, p95 and p99 scoped queries against Antfly after scoring. The private `latency-profiles.jsonl` records paired ordinary and profiled calls for each retrieval channel. Saturation, missing observations and query errors still fail the trial. Use a fresh results directory when moving from v2 to v3.
+
 The [full-corpus evidence report](observations/officeqa-pdf-full.md) records the input counts and terminal outcomes of earlier attempts.
 
 The runner verifies the prepared shard checksums before loading either index. The Antfly adapter writes the vectors through an external embedding index. The trial includes batch submission, indexing, searchable coverage and application cutover. The native PDF fixture exercises pipeline configuration and native alias cutover separately. Acknowledged row counts appear in each attempt's `rankings/a-write-progress.json` and `rankings/b-write-progress.json`.

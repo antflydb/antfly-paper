@@ -150,11 +150,131 @@ class ArchiveTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             is_pdf_migration({"representations": "unrecognized"})
 
-    def test_scheduled_reads_and_public_summary(self):
+    def test_readiness_wakeup_keeps_all_due_slots(self):
+        import math
+        import time
+        from types import SimpleNamespace
+
+        from arrival_schedule import ArrivalWindow, arrival_window
+        from compare import scheduled_reads
+
+        page = "fixture.pdf#page=1"
+        probe = {"id": "q", "a": [1]}
+
+        def check_window(elapsed, expected):
+            window = self.enterContext(arrival_window())
+
+            # Reproduce readiness winning the wakeup for slot 1.
+            def wake_for_readiness(slot, deadline):
+                if slot == 1:
+                    window.close(math.ceil(elapsed * 2))
+                return ArrivalWindow.wait_for_slot(window, slot, deadline)
+
+            engine = Mock(search=Mock(return_value=[("key", page)]))
+            start = time.monotonic() - elapsed
+            with patch.object(window, "wait_for_slot", side_effect=wake_for_readiness):
+                rows = scheduled_reads(
+                    engine,
+                    [probe],
+                    {"q": {"eligible": ["fixture.pdf"], "pages": [page]}},
+                    SimpleNamespace(qps=2, depth=1, k=1),
+                    "dense",
+                    start,
+                    window,
+                )
+            self.assertEqual([r["slot"] for r in rows], expected)
+            self.assertEqual(engine.search.call_count, len(expected))
+            self.assertTrue(all(r["hits"] == [page] for r in rows))
+            self.assertGreaterEqual(rows[-1]["dispatched"], elapsed)
+
+        check_window(0.535, [0, 1])
+        check_window(0.5, [0])
+
+    def test_closed_window_preserves_saturation_and_reader_errors(self):
         import threading
         import time
         from types import SimpleNamespace
 
+        from arrival_schedule import ArrivalWindow, arrival_window
+        from compare import scheduled_reads
+
+        release = threading.Event()
+        window = self.enterContext(arrival_window())
+        window.close(10)
+
+        def wake(slot, deadline):
+            if slot == 10:
+                release.set()
+            return ArrivalWindow.wait_for_slot(window, slot, deadline)
+
+        def blocked_reader(*args):
+            if not release.wait(5):
+                raise AssertionError("dispatcher did not reach the cutoff")
+            raise RuntimeError("reader error")
+
+        with patch.object(window, "wait_for_slot", side_effect=wake):
+            rows = scheduled_reads(
+                Mock(search=blocked_reader),
+                [{"id": "q", "a": [1]}],
+                {"q": {"eligible": [], "pages": []}},
+                SimpleNamespace(qps=2, k=1, depth=1),
+                "dense",
+                time.monotonic() - 5,
+                window,
+            )
+        self.assertEqual([r["slot"] for r in rows], list(range(10)))
+        self.assertEqual([r["error"] for r in rows[:8]], ["reader error"] * 8)
+        self.assertEqual(
+            [r["error"] for r in rows[8:]], ["load generator at concurrency limit"] * 2
+        )
+
+    def test_close_interrupts_long_wait(self):
+        import threading
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+
+        from arrival_schedule import arrival_window
+
+        entered = threading.Event()
+        with arrival_window() as window, ThreadPoolExecutor(1) as pool:
+
+            def wait():
+                entered.set()
+                return window.wait_for_slot(1, time.monotonic() + 2)
+
+            future = pool.submit(wait)
+            self.assertTrue(entered.wait(1))
+            window.close(1)
+            self.assertFalse(future.result(timeout=1))
+
+    def test_tail_probes_use_original_query_generation_and_channels(self):
+        from compare import profile_latency_probes
+
+        query = {"id": "query", "a": [1], "b": [2]}
+        engine = Mock()
+        engine.query.return_value = {"hits": {"hits": []}, "profile": {"shards": {}}}
+        results = {
+            "b-after-schema-change-hybrid": {
+                "profile_probes": [{"percentile": 95, "seconds": 1, "id": "query"}]
+            }
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            profile_latency_probes(Path(tmp), results, [query], {"b": engine}, 100)
+            rows = [
+                json.loads(s)
+                for s in (Path(tmp) / "latency-profiles.jsonl").read_text().splitlines()
+            ]
+        self.assertEqual([r["channel"] for r in rows], ["lexical"] * 4 + ["dense"] * 4)
+        self.assertEqual([r["profiled"] for r in rows], [False, True, True, False] * 2)
+        for call in engine.query.call_args_list:
+            self.assertEqual(call.args[1], query["b"])
+        self.assertTrue(all(("profile" in r) == r["profiled"] for r in rows))
+
+    def test_scheduled_reads_and_public_summary(self):
+        import time
+        from types import SimpleNamespace
+
+        from arrival_schedule import arrival_window
         from compare import scheduled_reads
         from document_study_report import traffic_summary
 
@@ -167,7 +287,7 @@ class ArchiveTests(unittest.TestCase):
             SimpleNamespace(qps=100, depth=5, k=1),
             "dense",
             time.monotonic(),
-            threading.Event(),
+            self.enterContext(arrival_window()),
             3,
             compact=True,
         )

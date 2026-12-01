@@ -4,14 +4,18 @@ import argparse
 import hashlib
 import json
 import math
-import threading
 import time
 import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from compare import observations, replay, scheduled_reads
+from arrival_schedule import TRAFFIC_PROTOCOL, arrival_window
+from compare import (
+    observations,
+    replay,
+    scheduled_reads,
+)
 from engines import Antfly, call, filters
 from evidence import page_id
 from native_documents import CONFIG, publish
@@ -178,16 +182,16 @@ def run(args):
 
     if not read(live, probe, "a", "dense"):
         raise ValueError("empty initial scoped probe")
-    stop = threading.Event()
 
     def traffic(start, limit=None):
         return scheduled_reads(
-            live, probes, gold, args, "dense", start, stop, limit, compact=True
+            live, probes, gold, args, "dense", start, window, limit, compact=True
         )
 
-    baseline = traffic(time.monotonic(), len(probes))
-    with ThreadPoolExecutor(1) as pool:
+    with arrival_window() as window, ThreadPoolExecutor(1) as pool:
+        baseline = traffic(time.monotonic(), len(probes))
         started = time.monotonic()
+        scheduled = 0
         future = pool.submit(traffic, started)
         try:
             for name, cfg in json.loads(CONFIG.read_text()).items():
@@ -218,10 +222,11 @@ def run(args):
             if not read(direct, probe, "b", "dense"):
                 raise ValueError("empty candidate scoped probe")
             b_ready = time.monotonic() - started
+            scheduled = math.ceil(b_ready * args.qps)
         finally:
-            stop.set()
+            window.close(scheduled)
             observed = future.result()
-    observed = [row for row in observed if row["arrival"] < b_ready]
+    observed = [row for row in observed if row["slot"] < scheduled]
     started = time.monotonic()
     api(
         alias,
@@ -268,18 +273,18 @@ def run(args):
             "tenant_source_rows": len(parents),
             "extraction": dict(extraction),
             "replay_requests": replay_counts,
-            "traffic_protocol": "scheduled-a-reads-v2",
+            "traffic_protocol": TRAFFIC_PROTOCOL,
             "traffic_concurrency": 8,
             "serving_channel": "dense",
             "qps": args.qps,
-            "scheduled_arrivals": math.ceil(b_ready * args.qps),
+            "scheduled_arrivals": scheduled,
             "baseline_traffic": baseline,
             "traffic": observed,
             "cutover_probe": {"id": probe["id"], "encoder": "b", "pages": first_hits},
         },
     )
     return int(
-        len(observed) < math.ceil(b_ready * args.qps)
+        len(observed) < scheduled
         or any(row.get("error") or row.get("ineligible") for row in baseline + observed)
         or any(r.get("quality", {}).get("ineligible") for r in results.values())
         or bool(
