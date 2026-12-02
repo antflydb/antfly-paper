@@ -546,19 +546,25 @@ appendix. In a separate native Antfly run, the database fetched the PDFs
 and produced both representations. All 112 tenant probes returned results
 during replacement.
 
-The full OfficeQA PDF protocol compares native Antfly with PostgreSQL/pgvector
-running an application-managed pipeline. Both start with versioned PDFs,
-serve tenant-scoped reads on page-image vectors, and switch to vectors over
-extracted text passages. In Antfly, two index definitions and two enrichment
-declarations specify the producers. In the PostgreSQL deployment, a 119-line
-Python module coordinates PDF fetch, rendering, extraction and passage
-embedding through shared helpers. Both deployments require ingestion and
-cutover code. Counting the object server and publisher-text replay reader,
-the native deployment uses three services. PostgreSQL uses four, including
-a separate embedding service. These counts describe the evaluated deployments.
-Full-corpus image-to-passage results, end-to-end answer accuracy and
-independently adjudicated real-page graph accuracy remain
-unreported~\cite{antfly-paper-repo}.
+In the native PDF configuration, two Antfly index definitions and two
+enrichment declarations specify how to turn versioned PDFs into page-image
+and passage vectors. The PostgreSQL/pgvector configuration uses a 119-line
+Python module and shared helpers to coordinate fetch, rendering, extraction
+and embedding. Both require ingestion and cutover code. Including the object
+server and publisher-text replay reader, the evaluated deployments use
+three services for Antfly and four for PostgreSQL, which adds an embedding
+service.
+
+On the full OfficeQA corpus, we isolated the database migration by reusing
+precomputed document and query vectors. Antfly reached searchable coverage
+of 290,936 tenant-scoped page-image rows and 3,901,463 passage rows. The
+client switched after an eligible passage probe succeeded. At two reads per
+second during replacement, all 10,195 dispatched reads returned eligible
+pages. The load generator missed the last of 10,196 scheduled arrivals.
+Post-cutover lexical, dense and hybrid retrieval each returned zero ineligible
+pages across 408 tenant-scoped queries. The artifact records the PostgreSQL
+trial separately pending cutover. End-to-end answer accuracy and independently
+adjudicated real-page graph accuracy remain unreported~\cite{antfly-paper-repo}.
 
 \paragraph{Hybrid read latency.} A physical LSM maintenance turn could
 invalidate a parallel lexical and vector search and force a serial retry.

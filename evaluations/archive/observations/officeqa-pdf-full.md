@@ -15,4 +15,19 @@ On December 1, 2026, verification reproduced the frozen cohort fingerprint `a42e
 | OpenSearch, frozen | The HTTP client timed out querying the candidate before cutover. | No complete post-cutover rankings. |
 | Vespa, frozen | A document feed request returned HTTP 504 during loading of B. | No completed cutover or post-cutover rankings. |
 
-The independent Antfly v0.3.8-rc.5 and PostgreSQL repetition uses the same frozen corpus, readiness probe 284, two scheduled reads per second, retrieval depth 100 and scoring depth 20. Antfly readers use API keys and writes use `sync_level=write`. PostgreSQL readers use tenant roles with row-level security. The campaign records each arm's terminal receipt, including unsuccessful attempts. The full-corpus native PDF-to-passage comparison remains pending.
+## Matched full-corpus run on Wolfspider
+
+Both engines used the verified frozen inputs, readiness probe 284, two scheduled reads per second, retrieval depth 100 and scoring depth 20. Antfly used API-key readers and `sync_level=write` with a separate searchable-coverage check. PostgreSQL used tenant roles with row-level security. These database runs reused publisher text and cached embeddings. The native PDF fixture measures the configuration-driven pipeline separately.
+
+| Measurement | Antfly v0.3.8-rc.5, scheduled reads v2 | PostgreSQL/pgvector, scheduled reads v2 |
+| --- | --- | --- |
+| Image generation A | 290,936 searchable rows | 290,936 writes acknowledged |
+| Passage generation B | 3,901,463 searchable rows | 2,627,712 of 3,901,463 writes acknowledged at the December 2 audit |
+| Cutover | B encoder probe returned eligible pages | Pending |
+| Baseline reads | 408 scheduled, 408 completed | Pending terminal receipt |
+| Reads during replacement | 10,196 scheduled, 10,195 dispatched and completed | Pending terminal receipt |
+| Eligibility | Zero ineligible pages on observed traffic and on all three post-cutover modes, 408 scoped queries per mode | Pending terminal receipt |
+
+The Antfly run produced its final rankings and failed the all-arrivals criterion. The sole missing slot fell 35 ms before readiness, at the end of the scheduling window. All dispatched migration reads returned pages, with zero request errors. For the 90 original questions, citation recall@20 was 11.28% for image-dense A and 16.42% for passage-dense B. B lexical and B hybrid scored 8.84% and 17.20%. The 408 scoped variants are a separate evaluation population. [Audited aggregate receipt](officeqa-pdf-full-rc5.json)
+
+The corrected v3 scheduler dispatches every arrival due before readiness and records dispatch lag. A fresh Antfly migration window is queued behind PostgreSQL. A passing, complete PostgreSQL v2 receipt is reusable under its original protocol label. Any v3 repetition is reported separately. The full-corpus native PDF pipeline and independently adjudicated real-page graph accuracy remain unreported.
