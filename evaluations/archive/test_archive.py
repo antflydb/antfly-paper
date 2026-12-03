@@ -271,6 +271,7 @@ class ArchiveTests(unittest.TestCase):
         self.assertTrue(all(("profile" in r) == r["profiled"] for r in rows))
 
     def test_scheduled_reads_and_public_summary(self):
+        import io
         import time
         from types import SimpleNamespace
 
@@ -280,6 +281,7 @@ class ArchiveTests(unittest.TestCase):
 
         page = "private.pdf#page=1"
         probe = {"id": "private-question", "a": [1]}
+        journal = io.StringIO()
         rows = scheduled_reads(
             Mock(search=Mock(return_value=[("key", page)])),
             [probe],
@@ -290,6 +292,14 @@ class ArchiveTests(unittest.TestCase):
             self.enterContext(arrival_window()),
             3,
             compact=True,
+            journal=journal,
+        )
+        self.assertEqual(
+            sorted(
+                map(json.loads, journal.getvalue().splitlines()),
+                key=lambda r: r["slot"],
+            ),
+            rows,
         )
         self.assertEqual([r["arrival"] for r in rows], [0, 0.01, 0.02])
         self.assertTrue(

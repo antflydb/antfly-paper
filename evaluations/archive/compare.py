@@ -51,7 +51,17 @@ def observations(
 
 
 def scheduled_reads(
-    engine, probes, gold, args, mode, start, window, limit=None, *, compact=False
+    engine,
+    probes,
+    gold,
+    args,
+    mode,
+    start,
+    window,
+    limit=None,
+    *,
+    compact=False,
+    journal=None,
 ):
     """Eight in-flight slots; each arrival is timed from its scheduled instant."""
     eligible = {q["id"]: set(gold[q["id"]]["eligible"]) for q in probes}
@@ -86,6 +96,12 @@ def scheduled_reads(
         return row
 
     observed, pending = [], []
+
+    def record(row):
+        observed.append(row)
+        if journal is not None:
+            journal.write(json.dumps(row) + "\n")
+
     with ThreadPoolExecutor(max_workers=8) as workers:
         i = 0
         while limit is None or i < limit:
@@ -93,12 +109,12 @@ def scheduled_reads(
                 break
             for job in pending.copy():
                 if job.done():
-                    observed.append(job.result())
+                    record(job.result())
                     pending.remove(job)
             if len(pending) < 8:
                 pending.append(workers.submit(serve, i))
             else:
-                observed.append(
+                record(
                     {
                         "slot": i,
                         "arrival": i / args.qps,
@@ -107,7 +123,8 @@ def scheduled_reads(
                     }
                 )
             i += 1
-        observed.extend(job.result() for job in pending)
+        for job in pending:
+            record(job.result())
     return sorted(observed, key=lambda row: row["arrival"])
 
 
@@ -516,20 +533,36 @@ def main():
             raise ValueError(f"chosen readiness probe already empty on A ({channel})")
     eligible = {q["id"]: set(gold[q["id"]]["eligible"]) for q in probes}
 
-    def traffic(start, limit=None):
-        return scheduled_reads(
-            a,
-            probes,
-            gold,
-            args,
-            traffic_mode,
-            start,
-            window,
-            limit,
-            compact=pdf_migration,
+    def journal(name):
+        return (
+            (args.out / name).open("x", buffering=1)
+            if cached_pdf
+            else nullcontext(None)
         )
 
-    with arrival_window() as window, ThreadPoolExecutor(1) as pool:
+    def traffic(start, limit=None):
+        filename = (
+            "baseline-reads.jsonl" if limit is not None else "migration-reads.jsonl"
+        )
+        with journal(filename) as reads:
+            return scheduled_reads(
+                a,
+                probes,
+                gold,
+                args,
+                traffic_mode,
+                start,
+                window,
+                limit,
+                compact=pdf_migration,
+                journal=reads,
+            )
+
+    with (
+        arrival_window() as window,
+        ThreadPoolExecutor(1) as pool,
+        journal("b-acknowledgments.jsonl") as acks,
+    ):
         baseline = traffic(time.monotonic(), len(probes))
         start = time.monotonic()
         model_metrics = {
@@ -542,7 +575,10 @@ def main():
         progress = []
 
         def record_b(count):
-            progress.append([time.monotonic() - start, count])
+            point = [time.monotonic() - start, count]
+            progress.append(point)
+            if acks is not None:
+                acks.write(json.dumps(point) + "\n")
             if report_b:
                 report_b(count)
 
@@ -607,7 +643,6 @@ def main():
         require_hits=True,
     )
     cutover = time.monotonic() - switch
-    results.update(replay(b, "b", queries, args, "after-schema-change", gold))
     receipt = {
         "engine": args.engine,
         "source": manifest,
@@ -661,6 +696,33 @@ def main():
             a_build_seconds=a_build_seconds,
             serving_channel=traffic_mode,
         )
+    if cached_pdf:
+        # The journals already contain every observed read and acknowledgment.
+        # Save the measurement window before a slow or interrupted ranking replay.
+        publish(
+            args.out / "cutover-measurements.json",
+            {
+                key: receipt[key]
+                for key in (
+                    "engine",
+                    "traffic_protocol",
+                    "qps",
+                    "scheduled_arrivals",
+                    "a_rows",
+                    "b_rows",
+                    "a_build_seconds",
+                    "b_writes_complete_seconds",
+                    "b_ready_seconds",
+                    "b_indexed_counts",
+                    "cutover_seconds",
+                    "cutover_complete_seconds",
+                    "cutover_probe",
+                    "model_metrics",
+                )
+            },
+        )
+    results.update(replay(b, "b", queries, args, "after-schema-change", gold))
+    if pdf_migration:
         results.update(replay(b, "b", queries, args, "original", gold))
     if args.postgres_lexical_control:
         a.match_any_lexeme = True
