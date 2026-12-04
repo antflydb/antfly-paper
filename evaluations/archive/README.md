@@ -303,7 +303,7 @@ Traffic protocol `scheduled-a-reads-v3` schedules a read every half second at th
 
 New frozen-vector attempts journal completed baseline and migration requests (including errors and capacity drops) to private `baseline-reads.jsonl` and `migration-reads.jsonl`. The client appends elapsed seconds and cumulative acknowledged B rows to `b-acknowledgments.jsonl`. At cutover it publishes `cutover-measurements.json` before scoring B. Use its `scheduled_arrivals` as the exclusive migration slot bound when reading the raw journal. The final `result.json` also includes the ranking scores. An interrupted attempt can have partial journals; a cutover checkpoint alone does not certify a completed trial.
 
-The [full-corpus evidence report](observations/officeqa-pdf-full.md) records the verified inputs, the Antfly cutover and missed final v2 arrival, and the status of the matched PostgreSQL run.
+The [full-corpus evidence report](observations/officeqa-pdf-full.md) records the verified inputs, both cutovers, scheduled-read outcomes by scheduler version, and post-cutover retrieval scores.
 
 The runner verifies the prepared shard checksums before loading either index. The Antfly adapter writes the vectors through an external embedding index. The trial includes batch submission, indexing, searchable coverage and application cutover. The native PDF fixture exercises pipeline configuration and native alias cutover separately. Acknowledged row counts appear in each attempt's `rankings/a-write-progress.json` and `rankings/b-write-progress.json`.
 

@@ -555,15 +555,17 @@ server and publisher-text replay reader, the evaluated deployments use
 three services for Antfly and four for PostgreSQL, which adds an embedding
 service.
 
-On the full OfficeQA corpus, we isolated the database migration by reusing
-precomputed document and query vectors. Antfly reached searchable coverage
-of 290,936 tenant-scoped page-image rows and 3,901,463 passage rows. The
-client switched after an eligible passage probe succeeded. At two reads per
-second during replacement, all 10,195 dispatched reads returned eligible
-pages. The load generator missed the last of 10,196 scheduled arrivals.
-Post-cutover lexical, dense and hybrid retrieval each returned zero ineligible
-pages across 408 tenant-scoped queries. The artifact records the PostgreSQL
-trial separately pending cutover. End-to-end answer accuracy and independently
+On the full OfficeQA corpus, both systems served tenant-scoped reads on
+290,936 image rows while loading 3,901,463 passage rows from precomputed
+vectors. Both reached searchable coverage and switched after an eligible
+passage probe succeeded. At two arrivals per second, Antfly completed
+18,056 of 18,140 scheduled reads during replacement and PostgreSQL completed
+369,618 of 397,366. Both clients dropped arrivals at the eight-request
+concurrency limit. Every dispatched read returned eligible pages.
+The trials used successive scheduler versions and ran for the duration of
+each replacement. After cutover, lexical, dense and hybrid retrieval each
+returned zero ineligible pages across 408 scoped queries in both systems.
+End-to-end answer accuracy and independently
 adjudicated real-page graph accuracy remain unreported~\cite{antfly-paper-repo}.
 
 \paragraph{Hybrid read latency.} A physical LSM maintenance turn could
