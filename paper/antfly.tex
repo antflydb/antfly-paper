@@ -556,14 +556,14 @@ three services for Antfly and four for PostgreSQL, which adds an embedding
 service.
 
 On the full OfficeQA corpus, both systems served tenant-scoped reads on
-290,936 image rows while loading 3,901,463 passage rows from precomputed
-vectors. Both reached searchable coverage and switched after an eligible
-passage probe succeeded. At two arrivals per second, Antfly completed
-18,056 of 18,140 scheduled reads during replacement and PostgreSQL completed
-369,618 of 397,366. Both clients dropped arrivals at the eight-request
-concurrency limit. Every dispatched read returned eligible pages.
-The trials used successive scheduler versions and ran for the duration of
-each replacement. After cutover, lexical, dense and hybrid retrieval each
+290,936 image rows while loading precomputed passage vectors. Both systems
+reached cutover with 3,901,463 searchable passage rows after an eligible
+passage probe succeeded. At two scheduled reads per second during
+replacement, the client reached its eight-request limit on 0.46\% of
+arrivals in the Antfly run and 6.98\% in the PostgreSQL run. Every
+dispatched read completed and returned eligible pages. The trials used
+successive scheduler versions and each covered its own replacement window.
+After cutover, lexical, dense and hybrid retrieval each
 returned zero ineligible pages across 408 scoped queries in both systems.
 End-to-end answer accuracy and independently
 adjudicated real-page graph accuracy remain unreported~\cite{antfly-paper-repo}.
