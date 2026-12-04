@@ -1,0 +1,281 @@
+{
+  "audit_date": "2026-12-04",
+  "cohort": {
+    "prepared_sha256": "a42e9bdaba4fcbdeb52950b0bc1868e9f9ef6ad4b1b6876929802ba341563105",
+    "probe": 284,
+    "runtime_version": "0.3.8-rc.5",
+    "runtime_sha256": "cfe0a48758003ed7849054b859d81639aeb37934b5569cc79f1745201d19906d",
+    "preparation_sha256": "29c39c36b6449512084b10cbd41ad606a579041053062ba95d01fff20377ce16",
+    "timing": "frozen-pdf-vectors-v1"
+  },
+  "verified_pdf_count": 1435,
+  "verified_vector_shards": 2870,
+  "trials": {
+    "antfly": {
+      "terminal": true,
+      "passed": false,
+      "a_writes": {
+        "acknowledged_rows": 290936,
+        "expected_rows": 290936
+      },
+      "b_writes": {
+        "acknowledged_rows": 3901463,
+        "expected_rows": 3901463
+      },
+      "traffic_protocol": "scheduled-a-reads-v2",
+      "result_sha256": "59726667c428040bae1931e53565117fb741bc73b88b58c825d820ee6c048d9d",
+      "searchable_rows": {
+        "a": 290936,
+        "b": 3901463
+      },
+      "b_probe_returned_pages": true,
+      "baseline": {
+        "scheduled": 408,
+        "observed": 408,
+        "completed": 408,
+        "errors": 0,
+        "empty": 0,
+        "ineligible": 0,
+        "missing_slots": [],
+        "client_capacity_drops": 0
+      },
+      "migration": {
+        "scheduled": 10196,
+        "observed": 10195,
+        "completed": 10195,
+        "errors": 0,
+        "empty": 0,
+        "ineligible": 0,
+        "missing_slots": [
+          10195
+        ],
+        "client_capacity_drops": 0
+      },
+      "seconds_from_last_due_slot_to_readiness": 0.034922124817967415,
+      "scoped_rankings": {
+        "a-after-schema-change-dense": {
+          "queries": 408,
+          "ineligible": 0,
+          "recall": 0.18350548552754434
+        },
+        "b-after-schema-change-lexical": {
+          "queries": 408,
+          "ineligible": 0,
+          "recall": 0.13694463896669778
+        },
+        "b-after-schema-change-dense": {
+          "queries": 408,
+          "ineligible": 0,
+          "recall": 0.27143537970743853
+        },
+        "b-after-schema-change-hybrid": {
+          "queries": 408,
+          "ineligible": 0,
+          "recall": 0.30336523498288204
+        }
+      },
+      "public_scores": {
+        "a-dense": {
+          "queries": 90,
+          "k": 20,
+          "ineligible": 0,
+          "recall": 0.11283470795725697
+        },
+        "b-dense": {
+          "queries": 90,
+          "k": 20,
+          "ineligible": 0,
+          "recall": 0.16418529364607795
+        },
+        "b-lexical": {
+          "queries": 90,
+          "k": 20,
+          "ineligible": 0,
+          "recall": 0.08837853504520171
+        },
+        "b-hybrid": {
+          "queries": 90,
+          "k": 20,
+          "ineligible": 0,
+          "recall": 0.17204696628716237
+        }
+      }
+    },
+    "postgres": {
+      "terminal": true,
+      "passed": false,
+      "a_writes": {
+        "acknowledged_rows": 290936,
+        "expected_rows": 290936
+      },
+      "b_writes": {
+        "acknowledged_rows": 3901463,
+        "expected_rows": 3901463
+      },
+      "traffic_protocol": "scheduled-a-reads-v2",
+      "result_sha256": "bb6623a2ea1dd872d9a2c03724d4ec1ca16b1db3c3f49b0671c0e14db47cef45",
+      "searchable_rows": {
+        "a": 290936,
+        "b": 3901463
+      },
+      "b_probe_returned_pages": true,
+      "baseline": {
+        "scheduled": 408,
+        "observed": 408,
+        "completed": 408,
+        "errors": 0,
+        "empty": 0,
+        "ineligible": 0,
+        "missing_slots": [],
+        "client_capacity_drops": 0
+      },
+      "migration": {
+        "scheduled": 397366,
+        "observed": 397366,
+        "completed": 369618,
+        "errors": 27748,
+        "empty": 0,
+        "ineligible": 0,
+        "missing_slots": [],
+        "client_capacity_drops": 27748
+      },
+      "seconds_from_last_due_slot_to_readiness": 0.1711316250730306,
+      "scoped_rankings": {
+        "a-after-schema-change-dense": {
+          "queries": 408,
+          "ineligible": 0,
+          "recall": 0.1760902972300031
+        },
+        "b-after-schema-change-lexical": {
+          "queries": 408,
+          "ineligible": 0,
+          "recall": 0.0008169934640522875
+        },
+        "b-after-schema-change-dense": {
+          "queries": 408,
+          "ineligible": 0,
+          "recall": 0.20958508403361345
+        },
+        "b-after-schema-change-hybrid": {
+          "queries": 408,
+          "ineligible": 0,
+          "recall": 0.2099935807656396
+        }
+      },
+      "public_scores": {
+        "a-dense": {
+          "queries": 90,
+          "k": 20,
+          "ineligible": 0,
+          "recall": 0.09371200331984646
+        },
+        "b-dense": {
+          "queries": 90,
+          "k": 20,
+          "ineligible": 0,
+          "recall": 0.11775672221750653
+        },
+        "b-lexical": {
+          "queries": 90,
+          "k": 20,
+          "ineligible": 0,
+          "recall": 0.001388888888888889
+        },
+        "b-hybrid": {
+          "queries": 90,
+          "k": 20,
+          "ineligible": 0,
+          "recall": 0.11706227777306209
+        }
+      }
+    },
+    "antfly_v3": {
+      "terminal": true,
+      "passed": false,
+      "a_writes": {
+        "acknowledged_rows": 290936,
+        "expected_rows": 290936
+      },
+      "b_writes": {
+        "acknowledged_rows": 3901463,
+        "expected_rows": 3901463
+      },
+      "traffic_protocol": "scheduled-a-reads-v3",
+      "result_sha256": "460c02c3cddbd686426dcc4c5ba31883452f003325c8c36a6f468df88744a483",
+      "searchable_rows": {
+        "a": 290936,
+        "b": 3901463
+      },
+      "b_probe_returned_pages": true,
+      "baseline": {
+        "scheduled": 408,
+        "observed": 408,
+        "completed": 408,
+        "errors": 0,
+        "empty": 0,
+        "ineligible": 0,
+        "missing_slots": [],
+        "client_capacity_drops": 0
+      },
+      "migration": {
+        "scheduled": 18140,
+        "observed": 18140,
+        "completed": 18056,
+        "errors": 84,
+        "empty": 0,
+        "ineligible": 0,
+        "missing_slots": [],
+        "client_capacity_drops": 84
+      },
+      "seconds_from_last_due_slot_to_readiness": 0.4723030000459403,
+      "scoped_rankings": {
+        "a-after-schema-change-dense": {
+          "queries": 408,
+          "ineligible": 0,
+          "recall": 0.18672677404295052
+        },
+        "b-after-schema-change-lexical": {
+          "queries": 408,
+          "ineligible": 0,
+          "recall": 0.13817012916277624
+        },
+        "b-after-schema-change-dense": {
+          "queries": 408,
+          "ineligible": 0,
+          "recall": 0.26628832088390914
+        },
+        "b-after-schema-change-hybrid": {
+          "queries": 408,
+          "ineligible": 0,
+          "recall": 0.29488892779333953
+        }
+      },
+      "public_scores": {
+        "a-dense": {
+          "queries": 90,
+          "k": 20,
+          "ineligible": 0,
+          "recall": 0.11283470795725697
+        },
+        "b-dense": {
+          "queries": 90,
+          "k": 20,
+          "ineligible": 0,
+          "recall": 0.1843070346501719
+        },
+        "b-lexical": {
+          "queries": 90,
+          "k": 20,
+          "ineligible": 0,
+          "recall": 0.08837853504520171
+        },
+        "b-hybrid": {
+          "queries": 90,
+          "k": 20,
+          "ineligible": 0,
+          "recall": 0.18988021782139428
+        }
+      }
+    }
+  }
+}

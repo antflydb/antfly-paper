@@ -17,6 +17,335 @@ from pdf_archive_inputs import bind_ocr_schedule
 
 
 class ArchiveTests(unittest.TestCase):
+    def test_frozen_trial_binds_preparation_and_serving_binaries(self):
+        import pdf_archive_campaign as campaign
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            prep = root / "prep"
+            server = root / "serve"
+            for binary, version in [(prep, "0.3.3"), (server, "0.3.8-rc.5")]:
+                binary.write_text(f"#!/bin/sh\necho 'antfly {version} (test)'\n")
+                binary.chmod(0o700)
+            for key in ("data", "inputs", "workload", "models-dir", "state"):
+                (root / key).mkdir()
+            inputs = root / "inputs"
+            (inputs / "receipts").mkdir()
+            digests = {}
+            for gen in ("a", "b"):
+                docs = inputs / gen / "documents"
+                docs.mkdir(parents=True)
+                shard = docs / "one.jsonl"
+                shard.write_text("{}\n")
+                digests[gen] = campaign.sha256_file(shard)
+            (inputs / "receipts/one.json").write_text(json.dumps({"sha256": digests}))
+            (inputs / "queries.json").write_text("[]")
+            dataset = root / "data/dataset-manifest.json"
+            dataset.write_text("{}")
+            manifest = {
+                "representations": "pdf-images-to-passages-v2",
+                "subject": campaign.sha256_file(prep),
+                "acquisition_sha256": campaign.sha256_file(dataset),
+                "workload_sha256": {},
+                "counts": {"documents": 1},
+            }
+            (inputs / "manifest.json").write_text(json.dumps(manifest))
+            args = [
+                "runner",
+                "--frozen-vectors",
+                "--engines",
+                "antfly",
+                "--binary",
+                str(server),
+                "--preparation-binary",
+                str(prep),
+                "--runtime-version",
+                "0.3.8-rc.5",
+            ]
+            for key in ("data", "inputs", "workload", "models-dir", "out", "state"):
+                args.extend(["--" + key, str(root / key)])
+            with patch("sys.argv", args), patch.object(campaign, "run_subject") as run:
+                self.assertEqual(campaign.main(), 0)
+                run.assert_called_once()
+                cohort = json.loads((root / "out/cohort.json").read_text())
+                self.assertEqual(cohort["runtime_sha256"], campaign.sha256_file(server))
+                self.assertEqual(cohort["preparation_sha256"], manifest["subject"])
+                server.write_text(server.read_text() + "# rebuilt\n")
+                with self.assertRaisesRegex(ValueError, "different cohort"):
+                    campaign.main()
+                prep.write_text(prep.read_text() + "# rebuilt\n")
+                with self.assertRaisesRegex(ValueError, "differs from preparation"):
+                    campaign.main()
+
+    def test_helper_stops_before_primary_and_resumes_partial_import(self):
+        from pdf_archive_inputs import (
+            assist_has_room,
+            document_key,
+            import_assisted_pdf,
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            primary = Path(directory) / "primary"
+            receipts = primary / "receipts"
+            receipts.mkdir(parents=True)
+            pdfs = [{"path": f"fixture-{i}.pdf"} for i in range(5)]
+            self.assertTrue(assist_has_room(primary, pdfs, 4))
+            (receipts / (document_key(pdfs[1]) + ".json")).touch()
+            self.assertTrue(assist_has_room(primary, pdfs, 4))
+            (receipts / (document_key(pdfs[0]) + ".json")).touch()
+            self.assertFalse(assist_has_room(primary, pdfs, 4))
+
+            staged = Path(directory) / "staged"
+            staged.mkdir()
+            files = {}
+            hashes = {}
+            for gen in ("a", "b"):
+                dest = primary / gen / "documents"
+                dest.mkdir(parents=True)
+                path = staged / f"{gen}.jsonl"
+                path.write_bytes(gen.encode())
+                files[gen] = path
+                hashes[gen] = hashlib.sha256(gen.encode()).hexdigest()
+            receipt = staged / "fixture.json"
+            receipt.write_text(json.dumps({"sha256": hashes}))
+            # Recover a prior interruption after moving only the first shard.
+            files["a"].rename(primary / "a/documents/a.jsonl")
+            files["b"].write_bytes(b"damaged")
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                import_assisted_pdf(primary, files, receipt)
+            self.assertFalse((receipts / receipt.name).exists())
+            files["b"].write_bytes(b"b")
+            import_assisted_pdf(primary, files, receipt)
+            self.assertEqual(
+                json.loads((receipts / receipt.name).read_text())["sha256"], hashes
+            )
+            import_assisted_pdf(primary, files, receipt)
+
+    def test_two_helpers_hold_distinct_leases_and_reclaim_after_exit(self):
+        from contextlib import closing
+
+        from pdf_archive_inputs import assist_order
+
+        with tempfile.TemporaryDirectory() as directory:
+            primary = Path(directory)
+            (primary / "receipts").mkdir()
+            pdfs = [{"path": str(i)} for i in range(6)]
+            with closing(assist_order(primary, pdfs)) as first:
+                self.assertEqual(next(first), 5)
+                with closing(assist_order(primary, pdfs)) as second:
+                    self.assertEqual(next(second), 4)
+            with closing(assist_order(primary, pdfs)) as resumed:
+                self.assertEqual(next(resumed), 5)
+
+    def test_pdf_protocol_versions_and_frozen_corpus(self):
+        from evidence import is_pdf_migration
+
+        self.assertFalse(is_pdf_migration({"source": "publisher"}))
+        for version in (1, 2):
+            self.assertTrue(
+                is_pdf_migration(
+                    {"representations": f"pdf-images-to-passages-v{version}"}
+                )
+            )
+        with self.assertRaises(ValueError):
+            is_pdf_migration({"representations": "unrecognized"})
+
+    def test_readiness_wakeup_keeps_all_due_slots(self):
+        import math
+        import time
+        from types import SimpleNamespace
+
+        from arrival_schedule import ArrivalWindow, arrival_window
+        from compare import scheduled_reads
+
+        page = "fixture.pdf#page=1"
+        probe = {"id": "q", "a": [1]}
+
+        def check_window(elapsed, expected):
+            window = self.enterContext(arrival_window())
+
+            # Reproduce readiness winning the wakeup for slot 1.
+            def wake_for_readiness(slot, deadline):
+                if slot == 1:
+                    window.close(math.ceil(elapsed * 2))
+                return ArrivalWindow.wait_for_slot(window, slot, deadline)
+
+            engine = Mock(search=Mock(return_value=[("key", page)]))
+            start = time.monotonic() - elapsed
+            with patch.object(window, "wait_for_slot", side_effect=wake_for_readiness):
+                rows = scheduled_reads(
+                    engine,
+                    [probe],
+                    {"q": {"eligible": ["fixture.pdf"], "pages": [page]}},
+                    SimpleNamespace(qps=2, depth=1, k=1),
+                    "dense",
+                    start,
+                    window,
+                )
+            self.assertEqual([r["slot"] for r in rows], expected)
+            self.assertEqual(engine.search.call_count, len(expected))
+            self.assertTrue(all(r["hits"] == [page] for r in rows))
+            self.assertGreaterEqual(rows[-1]["dispatched"], elapsed)
+
+        check_window(0.535, [0, 1])
+        check_window(0.5, [0])
+
+    def test_closed_window_preserves_saturation_and_reader_errors(self):
+        import threading
+        import time
+        from types import SimpleNamespace
+
+        from arrival_schedule import ArrivalWindow, arrival_window
+        from compare import scheduled_reads
+
+        release = threading.Event()
+        window = self.enterContext(arrival_window())
+        window.close(10)
+
+        def wake(slot, deadline):
+            if slot == 10:
+                release.set()
+            return ArrivalWindow.wait_for_slot(window, slot, deadline)
+
+        def blocked_reader(*args):
+            if not release.wait(5):
+                raise AssertionError("dispatcher did not reach the cutoff")
+            raise RuntimeError("reader error")
+
+        with patch.object(window, "wait_for_slot", side_effect=wake):
+            rows = scheduled_reads(
+                Mock(search=blocked_reader),
+                [{"id": "q", "a": [1]}],
+                {"q": {"eligible": [], "pages": []}},
+                SimpleNamespace(qps=2, k=1, depth=1),
+                "dense",
+                time.monotonic() - 5,
+                window,
+            )
+        self.assertEqual([r["slot"] for r in rows], list(range(10)))
+        self.assertEqual([r["error"] for r in rows[:8]], ["reader error"] * 8)
+        self.assertEqual(
+            [r["error"] for r in rows[8:]], ["load generator at concurrency limit"] * 2
+        )
+
+    def test_close_interrupts_long_wait(self):
+        import threading
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+
+        from arrival_schedule import arrival_window
+
+        entered = threading.Event()
+        with arrival_window() as window, ThreadPoolExecutor(1) as pool:
+
+            def wait():
+                entered.set()
+                return window.wait_for_slot(1, time.monotonic() + 2)
+
+            future = pool.submit(wait)
+            self.assertTrue(entered.wait(1))
+            window.close(1)
+            self.assertFalse(future.result(timeout=1))
+
+    def test_tail_probes_use_original_query_generation_and_channels(self):
+        from compare import profile_latency_probes
+
+        query = {"id": "query", "a": [1], "b": [2]}
+        engine = Mock()
+        engine.query.return_value = {"hits": {"hits": []}, "profile": {"shards": {}}}
+        results = {
+            "b-after-schema-change-hybrid": {
+                "profile_probes": [{"percentile": 95, "seconds": 1, "id": "query"}]
+            }
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            profile_latency_probes(Path(tmp), results, [query], {"b": engine}, 100)
+            rows = [
+                json.loads(s)
+                for s in (Path(tmp) / "latency-profiles.jsonl").read_text().splitlines()
+            ]
+        self.assertEqual([r["channel"] for r in rows], ["lexical"] * 4 + ["dense"] * 4)
+        self.assertEqual([r["profiled"] for r in rows], [False, True, True, False] * 2)
+        for call in engine.query.call_args_list:
+            self.assertEqual(call.args[1], query["b"])
+        self.assertTrue(all(("profile" in r) == r["profiled"] for r in rows))
+
+    def test_scheduled_reads_and_public_summary(self):
+        import io
+        import time
+        from types import SimpleNamespace
+
+        from arrival_schedule import arrival_window
+        from compare import scheduled_reads
+        from document_study_report import traffic_summary
+
+        page = "private.pdf#page=1"
+        probe = {"id": "private-question", "a": [1]}
+        journal = io.StringIO()
+        rows = scheduled_reads(
+            Mock(search=Mock(return_value=[("key", page)])),
+            [probe],
+            {probe["id"]: {"eligible": ["private.pdf"], "pages": [page]}},
+            SimpleNamespace(qps=100, depth=5, k=1),
+            "dense",
+            time.monotonic(),
+            self.enterContext(arrival_window()),
+            3,
+            compact=True,
+            journal=journal,
+        )
+        self.assertEqual(
+            sorted(
+                map(json.loads, journal.getvalue().splitlines()),
+                key=lambda r: r["slot"],
+            ),
+            rows,
+        )
+        self.assertEqual([r["arrival"] for r in rows], [0, 0.01, 0.02])
+        self.assertTrue(
+            all(r["cited_page_returned"] and r["hit_count"] == 1 for r in rows)
+        )
+        summary = traffic_summary(
+            rows + [{"error": "load generator at concurrency limit"}], 5
+        )
+        self.assertEqual(
+            (
+                summary["completed"],
+                summary["returned_citation"],
+                summary["capacity_drops"],
+                summary["missed"],
+            ),
+            (3, 3, 1, 1),
+        )
+        self.assertNotIn("private", json.dumps(summary))
+
+    def test_sweep_balance_and_final_partial_batch(self):
+        import io
+
+        from compare import load
+        from write_batch_sweep import plan
+
+        order = plan()
+        self.assertEqual(
+            [p[1:] for p in order[:6]], [p[1:] for p in reversed(order[6:])]
+        )
+        self.assertEqual(len(set(p[1:] for p in order)), 6)
+        rows = [
+            {"id": str(i), "page": "p.pdf#page=1", "views": {}, "body": "x", "b": [1]}
+            for i in range(129)
+        ]
+        log = io.StringIO()
+        self.assertEqual(
+            load(
+                Mock(), None, "b", True, live_rows=rows, batch_size=128, batch_log=log
+            ),
+            129,
+        )
+        entries = [json.loads(s) for s in log.getvalue().splitlines()]
+        self.assertEqual(
+            [(e["first_row"], e["rows"]) for e in entries], [(0, 128), (128, 1)]
+        )
+
     def test_model_aware_passages_follow_cursor_and_reject_incomplete_coverage(self):
         from pdf_vector_compare import passage_vectors
 
@@ -208,6 +537,82 @@ class ArchiveTests(unittest.TestCase):
                 ),
                 (1, 20, 0),
             )
+
+    def test_offline_catalog_matches_http_fallback(self):
+        from pdf_archive_inputs import catalog_extract
+        from pdf_pipeline import extract
+        from publisher_replay import page_text
+
+        page = Mock()
+        catalog = sqlite3.connect(":memory:")
+        self.addCleanup(catalog.close)
+        catalog.execute("CREATE TABLE pages(sha,page,body, PRIMARY KEY(sha,page))")
+        catalog.executemany(
+            "INSERT INTO pages VALUES ('v',?,?)",
+            [(1, "  value\n"), (2, None), (3, "  ")],
+        )
+        for number, layer, mode in [
+            (1, "x " * 49, "publisher"),
+            (2, "", "publisher_missing"),
+            (3, "", "publisher"),
+            (4, " z" * 50, "native"),
+        ]:
+            with self.subTest(number=number):
+                page.get_textpage.return_value.get_text_range.return_value = layer
+                page.render.reset_mock()
+                counts = Counter()
+                direct = catalog_extract(page, number, catalog, "v", counts)
+                self.assertEqual(direct["extraction"], mode)
+                self.assertEqual(
+                    counts["publisher_catalog_lookups"], int(mode != "native")
+                )
+                page.render.assert_not_called()
+                image = page.render.return_value.to_pil.return_value
+                image.width, image.height = 8, 8
+                image.save.side_effect = lambda dest, fmt: dest.write(b"raster")
+                with patch(
+                    "common.request",
+                    side_effect=lambda *a, number=number, **kw: {
+                        "data": [{"text": page_text(catalog, "v", number) or ""}]
+                    },
+                ) as request:
+                    self.assertEqual(
+                        direct,
+                        extract(
+                            page,
+                            number,
+                            None,
+                            (),
+                            catalog,
+                            "v",
+                            Counter(),
+                            "http://reader",
+                        ),
+                    )
+                    self.assertEqual(request.call_count, int(mode != "native"))
+        page.get_textpage.return_value.get_text_range.return_value = ""
+        with self.assertRaisesRegex(ValueError, "unknown source"):
+            catalog_extract(page, 1, catalog, "wrong", Counter())
+
+    def test_replay_transport_upgrade_preserves_source_identity(self):
+        from pdf_archive_inputs import bind_replay
+
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            spec = {"reader": "publisher", "acquisition_sha256": "a"}
+            marker = out / "identity.json"
+            marker.write_text(
+                json.dumps(spec | {"replay_transport": "source-page-png-v1"})
+            )
+            bind_replay(out, spec)
+            self.assertEqual(json.loads(marker.read_text()), spec)
+            for changed in (
+                spec | {"acquisition_sha256": "b"},
+                spec | {"replay_transport": "unknown"},
+            ):
+                marker.write_text(json.dumps(changed))
+                with self.assertRaisesRegex(ValueError, "identity changed"):
+                    bind_replay(out, spec)
 
     def test_ocr_schedule_resume(self):
         inventory = [{"path": name} for name in ("a.pdf", "b.pdf")]

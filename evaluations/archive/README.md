@@ -259,3 +259,64 @@ done
 Use `--engines antfly lance` and `--engines postgres opensearch vespa` on successive matched invocations to control VM lifetime. The sample uses an 8,192-output-token ceiling and real LightOnOCR. Its public and scoped excerpt probes test physical-page retrieval on the small corpus. Full replay uses the original question and citation population. The sample writes `cost-estimate.json` after preparation. It gives observed per-document wall time, OCR calls and reported token coverage, and estimates serial shared-worker time by multiplying each stratum's measured seconds per page by its total pages. Replay timing, sample timing, and the estimated OCR service time are separate measurements.
 
 Run `python "$EVAL/document_study_report.py" --root "$PRIVATE" --out "$PRIVATE/aggregate.json"` to collect finished trial receipts from `sample/` and `full/`. The report preserves pending or failed trials and distinguishes sample excerpt probes from the full original-question scores.
+
+### Reusing embeddings after a source edit
+
+Pass `--embedding-cache /path/on/private-volume/officeqa-vectors.sqlite` to `document_study.py prepare` and reuse that SQLite file for subsequent preparations. Use a fresh output directory for a changed acquisition or extraction recipe. The output is still the same per-PDF JSONL shard format that the database-only comparisons and batch sweeps read. Keep the cache alongside private benchmark data because the page plans contain passage text.
+
+The cache keys each vector by the exact model input, modality, model and verified identity, runtime digest, task and output dimensions. It keys each page plan by extracted text and the model-aware chunking policy. On an edited page the worker asks the chunk endpoint for passage boundaries with execution disabled, then embeds only missing passage inputs. Images are keyed by the rendered PNG request. An unchanged image can be reused even when the extracted text changes. Each preparation makes one query inference to verify the model identity. Cache hits, computed inputs and plan counts are recorded in the new per-PDF receipts and in `last-cache-run.json`.
+
+When resuming older preparation shards, the worker imports their verified passage vectors and preserves the frozen query vectors. Older image shards remain usable through their original PDF checkpoints. They omit the rendered PNG input digest, so image reuse across edited PDFs starts with images seen by the new cache. The timed native and application-managed end-to-end deployments continue to generate both representations from PDFs. The frozen-vector sweep reads the shard files directly.
+
+To run the model-backed cache qualification, set `OFFICEQA_TEST_MODELS` to a local v0.3.3 inference endpoint with EmbeddingGemma 2 installed, then run `python -m unittest discover -s evaluations/archive`. On the authored seven-passage page, replay performed zero document embeddings. Editing one word reused six passages and computed one. The largest squared vector distance between the fresh fused and cached preparation paths on the original page was 2.19 × 10⁻¹².
+
+Preparation and application-managed PDF trials start the loopback inference service with a 64 MiB encoded HTTP body limit and save the setting in `model-transport.json`. A 144-DPI OfficeQA page produced a 15,058,113-byte PNG and a 20,077,698-byte JSON embedding request. On Wolfspider the v0.3.3 benchmark binary accepted that exact request at the 64 MiB limit and returned a finite 768-dimensional vector under the expected model identity.
+
+During offline preparation, the worker checks the PDF text layer first. Pages with fewer than 50 non-whitespace characters take their fallback text directly from the verified publisher catalog, keyed by PDF digest and one-based physical page. This avoids the second raster render, PNG encoding and HTTP upload. The visual index still embeds the original 144-DPI page image. Timed application-managed builds still render the fallback page at 150 DPI and submit it to the replay endpoint. Earlier preparation receipts used this HTTP path as well. The preparation manifest groups wall time by transport, and new per-PDF receipts record direct lookups.
+
+On Wolfspider, both fallback paths returned identical text and extraction labels for 23 OfficeQA pages from 13 PDFs, including one page with missing publisher text. Alternating the order of the two paths on the same pages, text selection and fallback took 1.111 s in total via HTTP and 0.011 s via direct lookup. The mean saving was 48 ms per fallback page. This measurement covers text selection and fallback only.
+
+Additional inference endpoints can assist offline preparation. On the corpus host, run `pdf_archive_inputs.py` with the primary worker's data, workload, source references, replay catalog and release digest. Set `--models` to a loopback SSH forward to the second endpoint, `--assist-inputs` to the primary inputs directory, and `--out` to a separate staging directory on the same volume. Give each helper its own output directory, `--embedding-cache` and `--assist-name`. Per-PDF locks on the corpus host assign disjoint work, and shared staging lets another helper recover an interrupted publication. The helper verifies the frozen representation identity, processes the largest remaining PDFs first, and publishes both checked shards before each receipt. Only the primary finalizes the manifest. Helper receipts record the worker label in `preparation_worker`. The timed database trials run on the primary host.
+
+### Full database comparison with prepared embeddings
+
+Reuse the completed input manifest, per-PDF shards and query vectors on the benchmark host. The following command runs the shared-vector migration and serving trials. The partitioned PostgreSQL passage control is described below.
+
+```sh
+python "$EVAL/pdf_archive_campaign.py" --frozen-vectors \
+  --engines antfly lance opensearch vespa --inputs "$INPUTS" --data "$OFFICEQA" \
+  --workload "$WORKLOAD" --binary "$ANTFLY_BIN" --models-dir "$MODELS_DIR" \
+  --out "$PRIVATE/frozen-vector-results" --state "$DB_STATE"
+```
+
+To repeat the full Antfly and PostgreSQL database comparison on a newer Antfly release, use a fresh results directory and database volume. Supply the executable that originally prepared the corpus so the runner can check its digest against the frozen manifest.
+
+```sh
+python "$EVAL/pdf_archive_campaign.py" --frozen-vectors --engines antfly postgres \
+  --inputs "$INPUTS" --data "$OFFICEQA" --workload "$WORKLOAD" \
+  --binary "$RC5_BIN" --runtime-version 0.3.8-rc.5 \
+  --preparation-binary "$V033_BIN" --models-dir "$MODELS_DIR" \
+  --out "$PRIVATE/rc5-pair-results" --state "$DB_STATE"
+```
+
+Traffic protocol `scheduled-a-reads-v3` schedules a read every half second at the default load. Candidate readiness closes the schedule at an exclusive slot index. The dispatcher accounts for each earlier slot and waits for submitted reads against A before switching to B. Receipts record actual dispatch time and latency from the scheduled arrival. On macOS the dispatcher uses a kqueue deadline timer to limit wakeup coalescing. The aggregate report includes arrival-to-dispatch and dispatch-to-completion p95 and counts reads dispatched at or after readiness separately. Pass `--profile-latency` to repeat the median, p95 and p99 scoped queries against Antfly after scoring. The private `latency-profiles.jsonl` records paired ordinary and profiled calls for each retrieval channel. Saturation, missing observations and query errors still fail the trial. Use a fresh results directory when moving from v2 to v3.
+
+New frozen-vector attempts journal completed baseline and migration requests (including errors and capacity drops) to private `baseline-reads.jsonl` and `migration-reads.jsonl`. The client appends elapsed seconds and cumulative acknowledged B rows to `b-acknowledgments.jsonl`. At cutover it publishes `cutover-measurements.json` before scoring B. Use its `scheduled_arrivals` as the exclusive migration slot bound when reading the raw journal. The final `result.json` also includes the ranking scores. An interrupted attempt can have partial journals; a cutover checkpoint alone does not certify a completed trial.
+
+The [full-corpus evidence report](observations/officeqa-pdf-full.md) records the verified inputs, both cutovers, scheduled-read outcomes by scheduler version, and post-cutover retrieval scores.
+
+The runner verifies the prepared shard checksums before loading either index. The Antfly adapter writes the vectors through an external embedding index. The trial includes batch submission, indexing, searchable coverage and application cutover. The native PDF fixture exercises pipeline configuration and native alias cutover separately. Acknowledged row counts appear in each attempt's `rankings/a-write-progress.json` and `rankings/b-write-progress.json`.
+
+### PostgreSQL passage serving with tenant partitions
+
+This serving-only control uses the frozen passage shards and query embeddings. A list partition holds each tenant's rows. Readers log in with distinct PostgreSQL roles and query their own partition. Setup checks that each role can read its leaf and receives a permission error for the parent and every sibling. The partitioned indexes cover lexical search, cosine HNSW and the three JSONB filter fields. The runner uses the shared search, fusion and eligibility checks at depth 100 and scores the top 20 pages. It checkpoints every timed query and preserves the six ranking files for comparison. Setup time is outside the serving measurement.
+
+Use a dedicated PostgreSQL database with the pinned pgvector image and an owner connection. Pass the password through libpq's environment or password file. Keep the database and output directory together for resume.
+
+```sh
+python "$EVAL/postgres_partition_serving.py" --endpoint "$PG_DSN" \
+  --corpus "$PRIVATE/full/inputs" --workload "$WORKLOAD" --out "$PRIVATE/partition-serving"
+python "$EVAL/original_recall.py" --data "$OFFICEQA" --result "$PRIVATE/partition-serving"
+```
+
+The earlier full-corpus shared-table RLS attempt inserted 290,936 image rows and 3,901,463 passage rows. Its post-cutover lexical replay was deferred. A tenant-role plan selected a parallel sequential scan for a representative query. The owner plan with an explicit tenant predicate used GIN. The RLS attempt has no complete post-cutover latency or quality result. The partition control measures a separate physical design and access policy.

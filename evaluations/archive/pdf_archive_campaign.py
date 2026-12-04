@@ -15,6 +15,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from urllib.request import urlopen
 
+from arrival_schedule import TRAFFIC_PROTOCOL
 from dataset import sha256_file
 from engines import call
 from native_documents import publish
@@ -24,12 +25,12 @@ SCRIPTS = Path(__file__).resolve().parent
 ENGINES = ("antfly", "lance", "postgres", "opensearch", "vespa", "antfly-native")
 
 
-def archive_binary_digest(binary):
-    version = subprocess.check_output(
+def archive_binary_digest(binary, version="0.3.3"):
+    observed = subprocess.check_output(
         [binary, "--version"], text=True, stderr=subprocess.STDOUT
     )
-    if not version.startswith("antfly 0.3.3 "):
-        raise ValueError("expected the pinned v0.3.3 runtime")
+    if not observed.startswith(f"antfly {version} "):
+        raise ValueError(f"expected the pinned v{version} runtime")
     return sha256_file(binary)
 
 
@@ -120,6 +121,8 @@ def run_subject(args, engine, out, state):
                 call(url + "/db/v1/tables", "GET", auth=env["ARCHIVE_ANTFLY_AUTH"])
 
             options = ["--access", "api_key"]
+            if engine == "antfly" and getattr(args, "profile_latency", False):
+                options.append("--profile-latency")
         elif engine == "lance":
             url = str(state / "db")
 
@@ -364,7 +367,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("binary", "models-dir", "data", "workload", "inputs", "out", "state"):
         parser.add_argument("--" + name, type=Path, required=True)
-    parser.add_argument("--engines", nargs="+", choices=ENGINES, default=ENGINES)
+    parser.add_argument("--engines", nargs="+", choices=ENGINES)
+    parser.add_argument(
+        "--frozen-vectors",
+        action="store_true",
+        help="load saved document and query vectors for matched database trials",
+    )
     parser.add_argument(
         "--probe",
         type=int,
@@ -376,7 +384,35 @@ def main():
     parser.add_argument("--pdf-refs", type=Path)
     parser.add_argument("--native-plan", action="store_true")
     parser.add_argument("--replay-catalog", type=Path)
+    parser.add_argument(
+        "--profile-latency",
+        action="store_true",
+        help="repeat and profile selected Antfly queries after scoring",
+    )
+    parser.add_argument("--runtime-version", default="0.3.3")
+    parser.add_argument(
+        "--preparation-binary",
+        type=Path,
+        help="original v0.3.3 executable when testing a later release on frozen vectors",
+    )
     args = parser.parse_args()
+    if args.runtime_version != "0.3.3" and not args.preparation_binary:
+        parser.error("a different runtime requires the original preparation binary")
+    if args.preparation_binary and not args.frozen_vectors:
+        parser.error("separate preparation and serving binaries require frozen vectors")
+    if args.engines is None:
+        args.engines = ENGINES[:-1] if args.frozen_vectors else ENGINES
+    if args.frozen_vectors and (
+        "antfly-native" in args.engines
+        or args.native_plan
+        or args.pdf_models
+        or args.pdf_refs
+        or args.replay_catalog
+        or args.application_reader
+    ):
+        parser.error(
+            "--frozen-vectors requires matched engines and precomputed inputs only"
+        )
     if args.native_plan and list(args.engines) != ["antfly-native"]:
         parser.error("a native-only plan requires --engines antfly-native")
     manifest_path = args.inputs / (
@@ -388,7 +424,13 @@ def main():
         manifest.get("reader") == "officeqa-publisher-replay-v1"
     ):
         raise ValueError("native reader must match the declared cohort")
-    verify_representation_manifest(manifest, archive_binary_digest(args.binary))
+    runtime_digest = archive_binary_digest(args.binary, args.runtime_version)
+    preparation_digest = (
+        archive_binary_digest(args.preparation_binary)
+        if args.preparation_binary
+        else runtime_digest
+    )
+    verify_representation_manifest(manifest, preparation_digest)
     if (
         sha256_file(args.data / "dataset-manifest.json")
         != manifest["acquisition_sha256"]
@@ -423,7 +465,19 @@ def main():
                 f.stem for f in (args.inputs / g / "documents").glob("*.jsonl")
             } != expected_shards:
                 raise ValueError("unexpected vector shard inventory")
-        identity = {"prepared_sha256": fingerprint.hexdigest(), "probe": args.probe}
+        identity = {
+            "prepared_sha256": fingerprint.hexdigest(),
+            "probe": args.probe,
+            "traffic_protocol": TRAFFIC_PROTOCOL,
+        }
+        if args.preparation_binary:
+            identity["runtime_version"] = args.runtime_version
+            identity["runtime_sha256"] = runtime_digest
+            identity["preparation_sha256"] = preparation_digest
+        if args.frozen_vectors:
+            if any((args.inputs / g / "chunks.jsonl").exists() for g in ("a", "b")):
+                raise ValueError("unexpected alternate vector shard input")
+            identity["timing"] = "frozen-pdf-vectors-v1"
         if args.pdf_models:
             identity["timing"] = "live-pdf-pipeline-v1"
         cohort = args.out / "cohort.json"

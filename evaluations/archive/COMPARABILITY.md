@@ -105,3 +105,20 @@ On Wolfspider’s internal SSD, a native trial per binary measured client latenc
 | Dense call, during B writes | 23.6 | 29.0 |
 
 Two preliminary trials on an external database volume stopped at the client concurrency limit and at a retryable B write rejection, respectively. The paired native-SSD trials used the same 65,536-descriptor limit, recorded missed arrivals and honored retryable write backpressure. Neither final trial missed an arrival or retried a batch. Fixed release-first order and one trial per binary limit run-to-run inference.
+
+## Full PDF deployment comparison
+
+The full-corpus database timing uses the same frozen image vectors, passage vectors, passage text, tenant views and query embeddings across engines. Antfly accepts external vectors with scoped API keys and `sync_level=write`. The build clock includes database ingestion and searchable publication. Generation A serves dense queries during replacement. Coverage and a scoped B query gate the application route change. The partitioned PostgreSQL control measures B serving separately. The partial PostgreSQL RLS and native Antfly PDF runs have separate records.
+
+Use the native PDF fixture for claims about configuration, remote objects, extraction, chunking and native alias cutover. It exercises the database-managed pipeline. The large shared-vector experiment measures the application-routed migration and serving workload. The smaller transactional outbox experiment provides crash/replay evidence.
+
+### Write-path diagnostic
+
+Run the following on an exclusive host with the checkpointed, frozen encoder-migration archive and the pinned native Antfly and LanceDB installations.
+
+```sh
+python evaluations/archive/write_batch_sweep.py --binary "$ANTFLY" --corpus "$FROZEN" \
+  --workload "$WORKLOAD" --state "$DB_VOLUME/sweep" --out "$RESULTS/write-batches"
+```
+
+The first pass alternates Antfly and LanceDB at 128, 512 and 2,048 B rows per call. The second reverses the entire order. Each trial starts from a fresh database, serves A during B writes and checks 616,832 searchable rows plus the B read probe. Per-batch receipts separate Antfly client encoding from HTTP dispatch through decoded committed acknowledgement. The latter includes transport and database time. LanceDB records row projection and its embedded add call, including Arrow conversion. Serving latency and post-ack readiness accompany the batch receipts. Raw timings stay in the artifact.

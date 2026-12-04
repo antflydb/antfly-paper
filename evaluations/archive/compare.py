@@ -4,16 +4,18 @@ import argparse
 import hashlib
 import json
 import math
-import threading
 import time
 import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
 
+from arrival_schedule import TRAFFIC_PROTOCOL, arrival_window
 from corpus import MIGRATION_EMBEDDER, archive_embed, chunk_rows
 from engines import Antfly, Lance, OpenSearch, Pg, Vespa
-from evidence import fuse, score_pages
+from evidence import fuse, is_pdf_migration, score_pages
+from native_documents import publish
 
 
 def observations(
@@ -46,6 +48,84 @@ def observations(
         ranks.append([key for key, _ in hits])
     chunks = fuse(ranks, depth * len(channels))
     return list(dict.fromkeys(pages[k] for k in chunks))[:limit]
+
+
+def scheduled_reads(
+    engine,
+    probes,
+    gold,
+    args,
+    mode,
+    start,
+    window,
+    limit=None,
+    *,
+    compact=False,
+    journal=None,
+):
+    """Eight in-flight slots; each arrival is timed from its scheduled instant."""
+    eligible = {q["id"]: set(gold[q["id"]]["eligible"]) for q in probes}
+
+    def serve(i):
+        q = probes[i % len(probes)]
+        dispatched = time.monotonic() - start
+        stages = {}
+        row = dict(
+            slot=i,
+            arrival=i / args.qps,
+            dispatched=dispatched,
+            id=q["id"],
+            channel_seconds=stages,
+        )
+        try:
+            row["hits"] = observations(
+                engine, q, "a", mode, args.depth, args.k, eligible[q["id"]], stages
+            )
+            row["cited_page_returned"] = bool(
+                set(row["hits"]).intersection(gold[q["id"]]["pages"])
+            )
+            row["ineligible"] = score_pages(
+                {q["id"]: gold[q["id"]]}, {q["id"]: row["hits"]}, args.k
+            )["ineligible"]
+            if compact:
+                row["hit_count"] = len(row.pop("hits"))
+        except Exception as exc:
+            row["error"] = str(exc)
+        row["completed"] = time.monotonic() - start
+        row["latency"] = row["completed"] - row["arrival"]
+        return row
+
+    observed, pending = [], []
+
+    def record(row):
+        observed.append(row)
+        if journal is not None:
+            journal.write(json.dumps(row) + "\n")
+
+    with ThreadPoolExecutor(max_workers=8) as workers:
+        i = 0
+        while limit is None or i < limit:
+            if not window.wait_for_slot(i, start + i / args.qps):
+                break
+            for job in pending.copy():
+                if job.done():
+                    record(job.result())
+                    pending.remove(job)
+            if len(pending) < 8:
+                pending.append(workers.submit(serve, i))
+            else:
+                record(
+                    {
+                        "slot": i,
+                        "arrival": i / args.qps,
+                        "id": probes[i % len(probes)]["id"],
+                        "error": "load generator at concurrency limit",
+                    }
+                )
+            i += 1
+        for job in pending:
+            record(job.result())
+    return sorted(observed, key=lambda row: row["arrival"])
 
 
 def migration_rows(path, models, metrics, replacement):
@@ -85,16 +165,26 @@ def load(
     progress=None,
     replacement=MIGRATION_EMBEDDER,
     live_rows=None,
+    batch_size=None,
+    batch_log=None,
 ):
     batch = []
     count = 0
-    batch_size = 2048 if isinstance(engine, Lance) else 128
+    batch_size = batch_size or (2048 if isinstance(engine, Lance) else 128)
 
     def write_batch(rows):
         start = time.monotonic()
-        engine.insert(rows)
+        if batch_log is None:
+            engine.insert(rows)
+        else:
+            timings = {"rows": len(rows), "first_row": count}
+            engine.insert(rows, timings=timings)
+        elapsed = time.monotonic() - start
+        if batch_log is not None:
+            timings["write_call_seconds"] = elapsed
+            batch_log.write(json.dumps(timings) + "\n")
         if metrics is not None:
-            metrics["write_call_seconds"] += time.monotonic() - start
+            metrics["write_call_seconds"] += elapsed
             metrics["write_batches"] += 1
 
     for chunk in (
@@ -182,11 +272,50 @@ def replay(
             "queries": len(times),
             "p95_seconds": sorted(times)[math.ceil(0.95 * len(times)) - 1],
         }
+        if getattr(args, "profile_latency", False) and phase == "after-schema-change":
+            ordered = sorted(
+                zip(times, selected, strict=True), key=lambda item: item[0]
+            )
+            samples = []
+            for pct in (50, 95, 99):
+                seconds, query = ordered[math.ceil(pct * len(times) / 100) - 1]
+                samples.append(
+                    {"percentile": pct, "seconds": seconds, "id": query["id"]}
+                )
+            by_mode[label]["profile_probes"] = samples
         if phase != "original":
             by_mode[label]["quality"] = score_pages(
                 {q["id"]: gold[q["id"]] for q in selected}, rankings, args.k
             )
     return by_mode
+
+
+def profile_latency_probes(out, results, queries, engines, depth):
+    """Profile the same scoped queries after the measured workload has finished."""
+    by_id = {q["id"]: q for q in queries}
+    with (out / "latency-profiles.jsonl").open("x") as stream:
+        for label, cell in results.items():
+            for sample in cell.get("profile_probes", []):
+                gen, _, mode = label.partition("-after-schema-change-")
+                query = by_id[sample["id"]]
+                channels = ("lexical", "dense") if mode == "hybrid" else (mode,)
+                for channel in channels:
+                    for profiled in (False, True, True, False):
+                        row = dict(
+                            sample, cell=label, channel=channel, profiled=profiled
+                        )
+                        try:
+                            start = time.monotonic()
+                            response = engines[gen].query(
+                                query, query[gen], channel, depth, profile=profiled
+                            )
+                            row["repeat_seconds"] = time.monotonic() - start
+                            row["hits"] = len(response["hits"]["hits"])
+                            if profiled:
+                                row["profile"] = response["profile"]
+                        except Exception as exc:
+                            row["error"] = type(exc).__name__
+                        stream.write(json.dumps(row) + "\n")
 
 
 def main():
@@ -229,11 +358,22 @@ def main():
         action="store_true",
         help="replay A with disjunctive English lexemes after timing",
     )
+    p.add_argument("--b-batch-size", type=int, choices=(128, 512, 2048))
+    p.add_argument("--profile-latency", action="store_true")
     p.add_argument("--application-reader")
     p.add_argument("--pdf-models")
     p.add_argument("--pdf-refs", type=Path)
     p.add_argument("--replay-catalog", type=Path)
     args = p.parse_args()
+    if args.profile_latency and (args.engine != "antfly" or args.original_only):
+        p.error("latency profiles require an Antfly migration")
+    if args.b_batch_size and (
+        args.engine not in ("antfly", "lance")
+        or args.pdf_models
+        or args.migration_models
+        or args.original_only
+    ):
+        p.error("batch sweep requires a frozen-vector Antfly or LanceDB build")
     if args.postgres_lexical_control and (
         args.engine != "postgres" or args.original_only
     ):
@@ -258,9 +398,12 @@ def main():
     }:
         raise ValueError("corpus queries and workload judgments disagree")
     args.out.mkdir(parents=True, exist_ok=False)
-    pdf_migration = manifest.get("representations") == "pdf-images-to-passages-v1"
+    pdf_migration = is_pdf_migration(manifest)
     if pdf_migration and (
-        args.migration_models or args.original_only or args.postgres_lexical_control
+        args.migration_models
+        or args.original_only
+        or args.postgres_lexical_control
+        or args.b_batch_size
     ):
         p.error(
             "the representation comparison uses two frozen inputs and a dense-only A"
@@ -319,7 +462,27 @@ def main():
             )
         return None
 
-    count = load(a, a_inputs, "a", pdf_migration, live_rows=source("a"))
+    def write_progress(generation, expected):
+        last = 0.0
+
+        def record(count):
+            nonlocal last
+            now = time.monotonic()
+            if count == expected or now - last >= 30:
+                publish(
+                    args.out / f"{generation}-write-progress.json",
+                    {"acknowledged_rows": count, "expected_rows": expected},
+                )
+                last = now
+
+        return record
+
+    cached_pdf = pdf_migration and not args.pdf_models
+    report_a = write_progress("a", manifest["counts"]["a_rows"]) if cached_pdf else None
+    report_b = write_progress("b", manifest["counts"]["b_rows"]) if cached_pdf else None
+    count = load(
+        a, a_inputs, "a", pdf_migration, live_rows=source("a"), progress=report_a
+    )
     a.finish()
     if pdf_migration:
         if count != manifest["counts"]["a_rows"]:
@@ -369,87 +532,82 @@ def main():
         if not a_ranks[probe["id"]]:
             raise ValueError(f"chosen readiness probe already empty on A ({channel})")
     eligible = {q["id"]: set(gold[q["id"]]["eligible"]) for q in probes}
-    stop = threading.Event()
-    start = time.monotonic()
 
-    def serve(i):
-        q = probes[i % len(probes)]
-        dispatched = time.monotonic() - start
-        stages = {}
-        row = dict(
-            arrival=i / args.qps,
-            dispatched=dispatched,
-            id=q["id"],
-            channel_seconds=stages,
+    def journal(name):
+        return (
+            (args.out / name).open("x", buffering=1)
+            if cached_pdf
+            else nullcontext(None)
         )
-        try:
-            row["hits"] = observations(
-                a, q, "a", traffic_mode, args.depth, args.k, eligible[q["id"]], stages
+
+    def traffic(start, limit=None):
+        filename = (
+            "baseline-reads.jsonl" if limit is not None else "migration-reads.jsonl"
+        )
+        with journal(filename) as reads:
+            return scheduled_reads(
+                a,
+                probes,
+                gold,
+                args,
+                traffic_mode,
+                start,
+                window,
+                limit,
+                compact=pdf_migration,
+                journal=reads,
             )
-            row["ineligible"] = score_pages(
-                {q["id"]: gold[q["id"]]}, {q["id"]: row["hits"]}, args.k
-            )["ineligible"]
-        except Exception as exc:
-            row["error"] = str(exc)
-        row["completed"] = time.monotonic() - start
-        row["latency"] = row["completed"] - row["arrival"]
-        return row
 
-    def traffic(limit=None):
-        observed, pending = [], []
-        with ThreadPoolExecutor(max_workers=8) as workers:
-            i = 0
-            while limit is None or i < limit:
-                if stop.wait(max(0, start + i / args.qps - time.monotonic())):
-                    break
-                for job in pending.copy():
-                    if job.done():
-                        observed.append(job.result())
-                        pending.remove(job)
-                if len(pending) < 8:
-                    pending.append(workers.submit(serve, i))
-                else:
-                    observed.append(
-                        {
-                            "arrival": i / args.qps,
-                            "error": "load generator at concurrency limit",
-                        }
-                    )
-                i += 1
-            observed.extend(job.result() for job in pending)
-        return sorted(observed, key=lambda row: row["arrival"])
+    with (
+        arrival_window() as window,
+        ThreadPoolExecutor(1) as pool,
+        journal("b-acknowledgments.jsonl") as acks,
+    ):
+        baseline = traffic(time.monotonic(), len(probes))
+        start = time.monotonic()
+        model_metrics = {
+            "model_batches": 0,
+            "model_seconds": 0.0,
+            "embedded_chunks": 0,
+            "write_batches": 0,
+            "write_call_seconds": 0.0,
+        }
+        progress = []
 
-    baseline = traffic(len(probes))
-    start = time.monotonic()
-    model_metrics = {
-        "model_batches": 0,
-        "model_seconds": 0.0,
-        "embedded_chunks": 0,
-        "write_batches": 0,
-        "write_call_seconds": 0.0,
-    }
-    progress = []
-    with ThreadPoolExecutor(1) as pool:
-        future = pool.submit(traffic)
+        def record_b(count):
+            point = [time.monotonic() - start, count]
+            progress.append(point)
+            if acks is not None:
+                acks.write(json.dumps(point) + "\n")
+            if report_b:
+                report_b(count)
+
+        scheduled = 0
+        future = pool.submit(traffic, start)
         try:
             if isinstance(b, Antfly):
                 b.create(b_dim, evolved=True)
             else:
                 b.create(b_dim)
                 b.evolve()
-            completed = load(
-                b,
-                b_inputs,
-                "b",
-                True,
-                models=args.migration_models,
-                live_rows=source("b"),
-                metrics=model_metrics,
-                replacement=manifest.get("embedding_b", MIGRATION_EMBEDDER),
-                progress=lambda count: progress.append(
-                    [time.monotonic() - start, count]
-                ),
-            )
+            with (
+                (args.out / "b-batches.jsonl").open("x", buffering=1)
+                if args.b_batch_size
+                else nullcontext()
+            ) as batch_log:
+                completed = load(
+                    b,
+                    b_inputs,
+                    "b",
+                    True,
+                    models=args.migration_models,
+                    live_rows=source("b"),
+                    metrics=model_metrics,
+                    replacement=manifest.get("embedding_b", MIGRATION_EMBEDDER),
+                    batch_size=args.b_batch_size,
+                    batch_log=batch_log,
+                    progress=record_b,
+                )
             expected_b = manifest["counts"]["b_rows"] if pdf_migration else count
             if completed != expected_b:
                 raise ValueError("B row acknowledgment count mismatch")
@@ -467,9 +625,11 @@ def main():
                 require_hits=True,
             )
             elapsed = time.monotonic() - start
+            scheduled = math.ceil(elapsed * args.qps)
         finally:
-            stop.set()
+            window.close(scheduled)
             observed = future.result()
+    observed = [row for row in observed if row["slot"] < scheduled]
     switch = time.monotonic()
     active, encoder = b, "b"
     first_hits = observations(
@@ -483,7 +643,6 @@ def main():
         require_hits=True,
     )
     cutover = time.monotonic() - switch
-    results.update(replay(b, "b", queries, args, "after-schema-change", gold))
     receipt = {
         "engine": args.engine,
         "source": manifest,
@@ -505,11 +664,12 @@ def main():
         if args.engine == "antfly"
         else "adapter default",
         "baseline_traffic": baseline,
+        "traffic_protocol": TRAFFIC_PROTOCOL,
         "traffic_concurrency": 8,
         "traffic": observed,
         "acknowledged_rows_over_time": progress,
         "model_metrics": model_metrics,
-        "scheduled_arrivals": math.ceil(elapsed * args.qps),
+        "scheduled_arrivals": scheduled,
         "results": results,
         "migration": (
             "shared B inference, checked against frozen vectors"
@@ -518,6 +678,11 @@ def main():
         )
         + "; controller selects generation",
     }
+    if args.b_batch_size:
+        receipt["b_batch_size"] = args.b_batch_size
+        receipt["after_last_ack_seconds"] = elapsed - writes
+    if cached_pdf:
+        receipt["input_mode"] = "frozen-pdf-vectors-v1"
     if args.pdf_models:
         receipt["migration"] = (
             "live remote PDF fetch, extraction, chunking, embedding and indexing; application cutover"
@@ -531,6 +696,33 @@ def main():
             a_build_seconds=a_build_seconds,
             serving_channel=traffic_mode,
         )
+    if cached_pdf:
+        # The journals already contain every observed read and acknowledgment.
+        # Save the measurement window before a slow or interrupted ranking replay.
+        publish(
+            args.out / "cutover-measurements.json",
+            {
+                key: receipt[key]
+                for key in (
+                    "engine",
+                    "traffic_protocol",
+                    "qps",
+                    "scheduled_arrivals",
+                    "a_rows",
+                    "b_rows",
+                    "a_build_seconds",
+                    "b_writes_complete_seconds",
+                    "b_ready_seconds",
+                    "b_indexed_counts",
+                    "cutover_seconds",
+                    "cutover_complete_seconds",
+                    "cutover_probe",
+                    "model_metrics",
+                )
+            },
+        )
+    results.update(replay(b, "b", queries, args, "after-schema-change", gold))
+    if pdf_migration:
         results.update(replay(b, "b", queries, args, "original", gold))
     if args.postgres_lexical_control:
         a.match_any_lexeme = True
@@ -547,6 +739,8 @@ def main():
     if isinstance(b, Antfly):
         receipt["antfly_evolved_schema"] = b.schema(evolved=True)
     (args.out / "result.json").write_text(json.dumps(receipt, indent=2))
+    if args.profile_latency:
+        profile_latency_probes(args.out, results, queries, {"a": a, "b": b}, args.depth)
     missed = max(0, receipt["scheduled_arrivals"] - len(observed))
     return int(
         bool(
