@@ -607,19 +607,52 @@ class Vespa:
         ]
 
 
+MAX_INFLIGHT_READS = 8
+
+
 class Pg:
-    def __init__(self, url, name):
+    def __init__(self, url, name, *, reader_pool_size=MAX_INFLIGHT_READS):
         import psycopg
 
         self.writer = psycopg.connect(url, autocommit=True)
+        self.reader_pool_size = reader_pool_size
         self.match_any_lexeme = False
         self.name = name
         self.readers = {}
 
-    def create(self, dim):
-        import psycopg
-        from psycopg import sql
+    def open_reader_pool(self, tenant, role, password):
         from psycopg.conninfo import make_conninfo
+
+        dsn = make_conninfo(self.writer.info.dsn, user=role, password=password)
+        pool = self.reader_pool(dsn, self.reader_pool_size)
+        self.readers[tenant] = pool
+        pool.open(wait=True)
+        return pool
+
+    @staticmethod
+    def reader_pool(dsn, size):
+        from psycopg_pool import ConnectionPool
+
+        return ConnectionPool(
+            dsn,
+            kwargs={"autocommit": True},
+            configure=Pg.configure_reader,
+            min_size=size,
+            max_size=size,
+            open=False,
+        )
+
+    @staticmethod
+    def configure_reader(connection):
+        connection.execute("SET hnsw.iterative_scan = strict_order")
+
+    def close(self):
+        for pool in self.readers.values():
+            pool.close()
+        self.writer.close()
+
+    def create(self, dim):
+        from psycopg import sql
 
         self.writer.execute("CREATE EXTENSION IF NOT EXISTS vector")
         self.writer.execute(f"""CREATE TABLE {self.name}(id text PRIMARY KEY, tenant text NOT NULL, page text NOT NULL,
@@ -650,10 +683,7 @@ class Pg:
                     f"CREATE POLICY {tenant}_read ON {self.name} FOR SELECT TO {{}} USING(tenant={{}})"
                 ).format(role, sql.Literal(tenant))
             )
-            self.readers[tenant] = psycopg.connect(
-                make_conninfo(self.writer.info.dsn, user=name, password=password),
-                autocommit=True,
-            )
+            self.open_reader_pool(tenant, name, password)
 
     def evolve(self):
         self.writer.execute(
@@ -703,7 +733,7 @@ class Pg:
     def read_table(self, tenant):
         return self.name
 
-    def search(self, q, vector, mode, depth):
+    def search(self, q, vector, mode, depth, *, timings=None):
         from psycopg.types.json import Jsonb
 
         args, where = [], "true"
@@ -722,9 +752,15 @@ class Pg:
         else:
             order = "vec <=> %s::vector"
             args.append(str(vector))
-        reader = self.readers[q["tenant"]]
-        reader.execute("SET hnsw.iterative_scan = strict_order")
-        return reader.execute(
-            f"SELECT id,page FROM {self.read_table(q['tenant'])} WHERE {where} ORDER BY {order} LIMIT %s",
-            [*args, depth],
-        ).fetchall()
+        statement = f"SELECT id,page FROM {self.read_table(q['tenant'])} WHERE {where} ORDER BY {order} LIMIT %s"
+        params = [*args, depth]
+        started = time.monotonic()
+        with self.readers[q["tenant"]].connection() as reader:
+            acquired = time.monotonic()
+            if timings is not None:
+                timings["pool_wait_seconds"] = acquired - started
+            try:
+                return reader.execute(statement, params).fetchall()
+            finally:
+                if timings is not None:
+                    timings["execute_fetch_seconds"] = time.monotonic() - acquired

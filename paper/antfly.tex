@@ -600,7 +600,9 @@ the elapsed time from B creation through that probe. More than 97\% of
 each interval elapsed before the final write acknowledgement. The
 PostgreSQL adapter inserted batches into a shared row-secured table with
 an existing HNSW index in a four-vCPU, 8-GiB Linux VM. Antfly ran natively
-on the same Mac with scoped API keys.
+on the same Mac with scoped API keys. PostgreSQL readers shared one connection
+per tenant, so concurrent reads for that tenant could queue in the client
+adapter.
 
 \begin{table}[t]
   \caption{Passage replacement with frozen vectors. B ready includes

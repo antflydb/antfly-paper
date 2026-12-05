@@ -1,0 +1,448 @@
+{
+  "antfly_profiled": {
+    "receipt_sha256": "cb68c38b6ea8ab314d4856898296f8835bc57f55165a1f99a4f40bf26d2ef0c7",
+    "source_image_rows": 290936,
+    "qps": 2,
+    "profiled_queries_per_phase": 68,
+    "arms": [
+      {
+        "phase": 1,
+        "concurrent_writer": false,
+        "acknowledged_writes": 0,
+        "completed": 68,
+        "same_ranked_queries": 68,
+        "dispatch_to_completion_ms": {
+          "p50": 42.35,
+          "p95": 48.94,
+          "max": 55.78
+        },
+        "over_500ms": 0,
+        "slow_calls_overlapping_logged_warning": 0,
+        "logged_events": {},
+        "dense_stage_ms": {
+          "total": {
+            "p50": 15.3,
+            "p95": 19.04,
+            "max": 19.88
+          },
+          "hbc_search": {
+            "p50": 11.86,
+            "p95": 14.31,
+            "max": 15.73
+          },
+          "hbc_native_leaf_lookup": {
+            "p50": 0.56,
+            "p95": 0.86,
+            "max": 0.95
+          },
+          "hbc_child_expand": {
+            "p50": 0.81,
+            "p95": 1.15,
+            "max": 1.5
+          },
+          "hbc_leaf_score": {
+            "p50": 7.58,
+            "p95": 9.53,
+            "max": 9.95
+          },
+          "hbc_admission_wait": {
+            "p50": 0.0,
+            "p95": 0.0,
+            "max": 0.01
+          },
+          "hbc_scan_admission_wait": {
+            "p50": 0.18,
+            "p95": 0.41,
+            "max": 0.47
+          }
+        },
+        "recorded_slow_call_window_seconds": [],
+        "eligible_reads": 68,
+        "max_profiled_dense_call_ms": {
+          "total": 19.88,
+          "hbc_search": 15.73,
+          "hbc_native_leaf_lookup": 0.86,
+          "hbc_child_expand": 1.15,
+          "hbc_leaf_score": 9.95,
+          "hbc_admission_wait": 0.0,
+          "hbc_scan_admission_wait": 0.35
+        }
+      },
+      {
+        "phase": 2,
+        "concurrent_writer": true,
+        "acknowledged_writes": 27522,
+        "completed": 68,
+        "same_ranked_queries": 68,
+        "dispatch_to_completion_ms": {
+          "p50": 17.61,
+          "p95": 11602.29,
+          "max": 12852.24
+        },
+        "over_500ms": 8,
+        "slow_calls_overlapping_logged_warning": 0,
+        "logged_events": {},
+        "dense_stage_ms": {
+          "total": {
+            "p50": 7.31,
+            "p95": 338.55,
+            "max": 12697.66
+          },
+          "hbc_search": {
+            "p50": 6.14,
+            "p95": 337.46,
+            "max": 12696.26
+          },
+          "hbc_native_leaf_lookup": {
+            "p50": 0.29,
+            "p95": 332.11,
+            "max": 8440.7
+          },
+          "hbc_child_expand": {
+            "p50": 0.33,
+            "p95": 0.89,
+            "max": 4246.55
+          },
+          "hbc_leaf_score": {
+            "p50": 3.66,
+            "p95": 7.01,
+            "max": 7.94
+          },
+          "hbc_admission_wait": {
+            "p50": 0.0,
+            "p95": 0.0,
+            "max": 0.0
+          },
+          "hbc_scan_admission_wait": {
+            "p50": 0.06,
+            "p95": 0.15,
+            "max": 0.26
+          }
+        },
+        "recorded_slow_call_window_seconds": [
+          0.0,
+          13.27
+        ],
+        "eligible_reads": 68,
+        "max_profiled_dense_call_ms": {
+          "total": 12697.66,
+          "hbc_search": 12696.26,
+          "hbc_native_leaf_lookup": 8440.7,
+          "hbc_child_expand": 4246.55,
+          "hbc_leaf_score": 7.46,
+          "hbc_admission_wait": 0.0,
+          "hbc_scan_admission_wait": 0.07
+        }
+      },
+      {
+        "phase": 3,
+        "concurrent_writer": true,
+        "acknowledged_writes": 20352,
+        "completed": 68,
+        "same_ranked_queries": 68,
+        "dispatch_to_completion_ms": {
+          "p50": 16.05,
+          "p95": 61.36,
+          "max": 433.86
+        },
+        "over_500ms": 0,
+        "slow_calls_overlapping_logged_warning": 0,
+        "logged_events": {
+          "maintenance": 5,
+          "deferred": 3
+        },
+        "dense_stage_ms": {
+          "total": {
+            "p50": 6.97,
+            "p95": 15.45,
+            "max": 16.0
+          },
+          "hbc_search": {
+            "p50": 5.8,
+            "p95": 12.49,
+            "max": 13.24
+          },
+          "hbc_native_leaf_lookup": {
+            "p50": 0.29,
+            "p95": 0.79,
+            "max": 0.85
+          },
+          "hbc_child_expand": {
+            "p50": 0.36,
+            "p95": 0.94,
+            "max": 1.08
+          },
+          "hbc_leaf_score": {
+            "p50": 3.79,
+            "p95": 8.14,
+            "max": 8.87
+          },
+          "hbc_admission_wait": {
+            "p50": 0.0,
+            "p95": 0.0,
+            "max": 0.0
+          },
+          "hbc_scan_admission_wait": {
+            "p50": 0.08,
+            "p95": 0.22,
+            "max": 0.24
+          }
+        },
+        "recorded_slow_call_window_seconds": [],
+        "eligible_reads": 68,
+        "max_profiled_dense_call_ms": {
+          "total": 16.0,
+          "hbc_search": 12.46,
+          "hbc_native_leaf_lookup": 0.69,
+          "hbc_child_expand": 0.9,
+          "hbc_leaf_score": 7.89,
+          "hbc_admission_wait": 0.0,
+          "hbc_scan_admission_wait": 0.21
+        }
+      },
+      {
+        "phase": 4,
+        "concurrent_writer": false,
+        "acknowledged_writes": 0,
+        "completed": 68,
+        "same_ranked_queries": 68,
+        "dispatch_to_completion_ms": {
+          "p50": 41.81,
+          "p95": 10759.69,
+          "max": 12140.56
+        },
+        "over_500ms": 8,
+        "slow_calls_overlapping_logged_warning": 0,
+        "logged_events": {},
+        "dense_stage_ms": {
+          "total": {
+            "p50": 14.49,
+            "p95": 89.6,
+            "max": 12102.22
+          },
+          "hbc_search": {
+            "p50": 12.15,
+            "p95": 88.53,
+            "max": 12098.01
+          },
+          "hbc_native_leaf_lookup": {
+            "p50": 0.7,
+            "p95": 82.74,
+            "max": 8726.5
+          },
+          "hbc_child_expand": {
+            "p50": 0.78,
+            "p95": 1.16,
+            "max": 3337.36
+          },
+          "hbc_leaf_score": {
+            "p50": 7.27,
+            "p95": 9.1,
+            "max": 26.04
+          },
+          "hbc_admission_wait": {
+            "p50": 0.0,
+            "p95": 0.0,
+            "max": 0.07
+          },
+          "hbc_scan_admission_wait": {
+            "p50": 0.18,
+            "p95": 0.37,
+            "max": 0.41
+          }
+        },
+        "recorded_slow_call_window_seconds": [
+          28.14,
+          40.4
+        ],
+        "eligible_reads": 68,
+        "max_profiled_dense_call_ms": {
+          "total": 12102.22,
+          "hbc_search": 12098.01,
+          "hbc_native_leaf_lookup": 8726.5,
+          "hbc_child_expand": 3337.36,
+          "hbc_leaf_score": 26.04,
+          "hbc_admission_wait": 0.0,
+          "hbc_scan_admission_wait": 0.08
+        }
+      }
+    ],
+    "binary_sha256": "cfe0a48758003ed7849054b859d81639aeb37934b5569cc79f1745201d19906d",
+    "prepared_sha256": "a42e9bdaba4fcbdeb52950b0bc1868e9f9ef6ad4b1b6876929802ba341563105"
+  },
+  "postgres_pool": {
+    "a_rows": 20903,
+    "arms": [
+      {
+        "sessions_per_tenant": 1,
+        "b_rows": 4096,
+        "paced": {
+          "reads": 32,
+          "nonempty": 32,
+          "pool_wait_seconds": {
+            "p50_ms": 0.012,
+            "p95_ms": 0.066,
+            "p99_ms": 0.072
+          },
+          "execute_fetch_seconds": {
+            "p50_ms": 6.302,
+            "p95_ms": 37.169,
+            "p99_ms": 38.169
+          },
+          "elapsed": {
+            "p50_ms": 6.536,
+            "p95_ms": 37.836,
+            "p99_ms": 39.426
+          }
+        },
+        "same_tenant_bursts": {
+          "reads": 32,
+          "nonempty": 32,
+          "pool_wait_seconds": {
+            "p50_ms": 17.234,
+            "p95_ms": 36.385,
+            "p99_ms": 42.018
+          },
+          "execute_fetch_seconds": {
+            "p50_ms": 4.341,
+            "p95_ms": 8.588,
+            "p99_ms": 11.086
+          },
+          "elapsed": {
+            "p50_ms": 21.569,
+            "p95_ms": 42.328,
+            "p99_ms": 45.548
+          }
+        }
+      },
+      {
+        "sessions_per_tenant": 8,
+        "b_rows": 4096,
+        "paced": {
+          "reads": 32,
+          "nonempty": 32,
+          "pool_wait_seconds": {
+            "p50_ms": 0.018,
+            "p95_ms": 0.084,
+            "p99_ms": 0.156
+          },
+          "execute_fetch_seconds": {
+            "p50_ms": 8.604,
+            "p95_ms": 34.673,
+            "p99_ms": 35.787
+          },
+          "elapsed": {
+            "p50_ms": 8.989,
+            "p95_ms": 35.886,
+            "p99_ms": 36.834
+          }
+        },
+        "same_tenant_bursts": {
+          "reads": 32,
+          "nonempty": 32,
+          "pool_wait_seconds": {
+            "p50_ms": 0.004,
+            "p95_ms": 0.008,
+            "p99_ms": 0.009
+          },
+          "execute_fetch_seconds": {
+            "p50_ms": 10.001,
+            "p95_ms": 15.339,
+            "p99_ms": 17.494
+          },
+          "elapsed": {
+            "p50_ms": 10.221,
+            "p95_ms": 15.557,
+            "p99_ms": 17.712
+          }
+        }
+      },
+      {
+        "sessions_per_tenant": 8,
+        "b_rows": 4096,
+        "paced": {
+          "reads": 32,
+          "nonempty": 32,
+          "pool_wait_seconds": {
+            "p50_ms": 0.013,
+            "p95_ms": 0.07,
+            "p99_ms": 0.073
+          },
+          "execute_fetch_seconds": {
+            "p50_ms": 7.099,
+            "p95_ms": 28.91,
+            "p99_ms": 51.277
+          },
+          "elapsed": {
+            "p50_ms": 7.325,
+            "p95_ms": 30.048,
+            "p99_ms": 52.494
+          }
+        },
+        "same_tenant_bursts": {
+          "reads": 32,
+          "nonempty": 32,
+          "pool_wait_seconds": {
+            "p50_ms": 0.004,
+            "p95_ms": 0.008,
+            "p99_ms": 0.013
+          },
+          "execute_fetch_seconds": {
+            "p50_ms": 9.224,
+            "p95_ms": 12.847,
+            "p99_ms": 13.212
+          },
+          "elapsed": {
+            "p50_ms": 9.45,
+            "p95_ms": 13.073,
+            "p99_ms": 13.413
+          }
+        }
+      },
+      {
+        "sessions_per_tenant": 1,
+        "b_rows": 4096,
+        "paced": {
+          "reads": 32,
+          "nonempty": 32,
+          "pool_wait_seconds": {
+            "p50_ms": 0.015,
+            "p95_ms": 0.07,
+            "p99_ms": 0.072
+          },
+          "execute_fetch_seconds": {
+            "p50_ms": 7.598,
+            "p95_ms": 27.933,
+            "p99_ms": 40.215
+          },
+          "elapsed": {
+            "p50_ms": 7.882,
+            "p95_ms": 28.878,
+            "p99_ms": 41.408
+          }
+        },
+        "same_tenant_bursts": {
+          "reads": 32,
+          "nonempty": 32,
+          "pool_wait_seconds": {
+            "p50_ms": 16.683,
+            "p95_ms": 37.158,
+            "p99_ms": 40.239
+          },
+          "execute_fetch_seconds": {
+            "p50_ms": 4.337,
+            "p95_ms": 7.89,
+            "p99_ms": 10.515
+          },
+          "elapsed": {
+            "p50_ms": 20.481,
+            "p95_ms": 41.083,
+            "p99_ms": 46.227
+          }
+        }
+      }
+    ],
+    "same_ordered_results": true,
+    "result_sha256": "ba9aff889e8a15eca754a7cf4d3daa272802abed80a36d96917b80440e08e44c"
+  }
+}

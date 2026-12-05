@@ -51,3 +51,31 @@ The aggregate receipts include result digests and scores for the separate 408-qu
 Both attempts used the same Antfly binary and frozen query vectors. The latest scheduler reduced the during-build p95 delay before dispatch from 150 to 18 ms. Dense search call p95 increased from 45 to 385 ms. All 408 query variants had a higher median dense call time in the latest attempt. The median of their individual slowdown ratios was 4.88. The archived server logs contain 504 background durable-job `StorageBusy` and 644 `Timeout` warnings in the latest attempt, compared with 63 and 84 in the earlier attempt. These are whole-attempt counts over different durations. The timed reads lack request-level server traces that would attribute their latency to those jobs. The manuscript uses the latest completed attempt for this workload. [Stage aggregates and receipt digests](officeqa-pdf-full-rc5.json)
 
 The five-engine encoder replacement used a different representation and measured sequential lexical and dense calls with client fusion. Its [authentication and lexical controls](../COMPARABILITY.md) and [native hybrid optimization measurements](officeqa-hybrid-1814.md) document the earlier experiments.
+
+### Follow-up with concurrent PostgreSQL reader sessions
+
+The historical RLS adapter shared one psycopg connection per tenant across eight client workers. During the full build, 16,801 of the slowest 18,481 completed reads (91%) were dispatched while an earlier read for the same tenant was outstanding. None of the 408 baseline reads overlapped an earlier same-tenant read at dispatch. The historical call timer includes connection serialization, SQL execution, transport and fetch.
+
+The full-run PostgreSQL container was ephemeral. For the connection control we built a 20,903-row image index from the first 8,192 frozen A records and their tenant views. Each arm wrote the same 4,096 B rows in 64 batches while serving 32 queries at two arrivals/s and four bursts of eight same-tenant queries. Both pool sizes used the same A table and RLS roles, with strict HNSW iterative scan set once per session. The control rotated pool size in the order 1, 8, 8, 1. All 256 reads returned eligible hits and identical ordered results for each repeated query.
+
+| Sessions per tenant | Paced read p95 (ms) | Burst read p95 (ms) | Burst pool checkout p95 (ms) |
+| --- | ---: | ---: | ---: |
+| 1, first arm | 37.8 | 42.3 | 36.4 |
+| 8, second arm | 35.9 | 15.6 | 0.008 |
+| 8, third arm | 30.0 | 13.1 | 0.008 |
+| 1, fourth arm | 28.9 | 41.1 | 37.2 |
+
+Pooling removed measurable same-tenant serialization under bursts. At two arrivals/s the end-to-end p95 ranges overlapped. The pool control establishes a mechanism and its size on the sample. It supplies no correction factor for the full-corpus p95. [Control runner](../postgres_pool_replay.py) · [Aggregate receipts](officeqa-full-reader-controls.json)
+
+### Profiled Antfly image reads during passage writes
+
+On a disposable copy of the completed Antfly database we verified searchable coverage of all 290,936 A image rows. We used the original binary and scoped API keys, warmed every sixth query from the 408 evolved variants, and repeated those same 68 dense queries at two per second in four phases. In the middle two phases a writer loaded frozen passage rows into a fresh table in committed batches of 128. The writer acknowledged a batch before the first measured read and continued until the reads drained. All 272 profiled calls completed with eligible results and identical ordered IDs and scores for each repeated query. The diagnostic queued scheduled work behind eight workers. Its call clock starts at dispatch. The paper's full trial used a capacity cap and included dispatch delay in read latency.
+
+| Foreground writer | A calls | B rows acknowledged | Profiled call p95 (ms) | Calls over 500 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Before writes | 68 | 0 | 48.9 | 0 |
+| First build | 68 | 27,522 | 11,602.3 | 8 |
+| Second build | 68 | 20,352 | 61.4 | 0 |
+| After writes | 68 | 0 | 10,759.7 | 8 |
+
+In the first build, one dense-search profile recorded 12.70 s, including 8.44 s in native vector leaf lookup and 4.25 s in child expansion. The corresponding post-write profile recorded 12.10 s, including 8.73 s and 3.34 s in those stages. Leaf scoring took 7 ms and 26 ms on those calls. The timers measure wall time in each code path. They cannot separate lock wait, I/O and CPU. No logged maintenance-job or constraint-deferral warning overlapped either group of slow calls. The second build recorded eight such warnings and zero calls over 500 ms. The post-write phase could still include background work. These profiles localize a reproduced stall and do not attribute the original campaign's p95 to a particular lock or job. [Aggregates and receipt digest](officeqa-full-reader-controls.json)
