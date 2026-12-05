@@ -307,6 +307,17 @@ The [full-corpus evidence report](observations/officeqa-pdf-full.md) records the
 
 The runner verifies the prepared shard checksums before loading either index. The Antfly adapter writes the vectors through an external embedding index. The trial includes batch submission, indexing, searchable coverage and application cutover. The native PDF fixture exercises pipeline configuration and native alias cutover separately. Acknowledged row counts appear in each attempt's `rankings/a-write-progress.json` and `rankings/b-write-progress.json`.
 
+### PostgreSQL reader concurrency
+
+Install the PostgreSQL client with the repository's pinned pool dependency (`psycopg[binary,pool]` in [the retrieval requirements](../retrieval/requirements.in)). The migration runner opens eight authenticated sessions per tenant and generation before reading that generation, matching the eight-worker limit. Each session sets HNSW strict iterative scan once. Scheduled reads record per-channel pool checkout and execute-through-fetch time under `postgres_seconds`. The existing `channel_seconds` still times the whole adapter call. Historic receipts used one persistent connection per tenant and include any time spent waiting for it.
+
+To isolate that difference, run the following against a disposable pgvector database. The control uses one image index, the same tenant logins and frozen queries, and one or eight pre-opened sessions per tenant in opposite orders. Each arm serves paced reads and same-tenant bursts while writing the same passage batches. It checks row counts, page eligibility and identical ordered results.
+
+```sh
+python evaluations/archive/postgres_pool_replay.py --endpoint "$PG_DSN" \
+  --corpus "$FROZEN_INPUTS" --workload "$WORKLOAD" --out "$PRIVATE_RUN/pool-replay.json"
+```
+
 ### PostgreSQL passage serving with tenant partitions
 
 This serving-only control uses the frozen passage shards and query embeddings. A list partition holds each tenant's rows. Readers log in with distinct PostgreSQL roles and query their own partition. Setup checks that each role can read its leaf and receives a permission error for the parent and every sibling. The partitioned indexes cover lexical search, cosine HNSW and the three JSONB filter fields. The runner uses the shared search, fusion and eligibility checks at depth 100 and scores the top 20 pages. It checkpoints every timed query and preserves the six ranking files for comparison. Setup time is outside the serving measurement.

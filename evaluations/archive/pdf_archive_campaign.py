@@ -17,7 +17,7 @@ from urllib.request import urlopen
 
 from arrival_schedule import TRAFFIC_PROTOCOL
 from dataset import sha256_file
-from engines import call
+from engines import MAX_INFLIGHT_READS, call
 from native_documents import publish
 from qualify import OS, PG, VESPA
 
@@ -487,12 +487,22 @@ def main():
         failed = False
         for engine in args.engines:
             marker = args.out / (engine + ".json")
-            if marker.exists() and json.loads(marker.read_text())["success"]:
-                continue
+            reader_config = (
+                {"postgres_reader_sessions_per_tenant": MAX_INFLIGHT_READS}
+                if engine == "postgres"
+                else {}
+            )
+            if marker.exists():
+                previous = json.loads(marker.read_text())
+                if previous["success"] and all(
+                    previous.get(k) == v for k, v in reader_config.items()
+                ):
+                    continue
             attempt = engine + "-" + str(time.time_ns())
             outcome = {
                 "engine": engine,
                 "attempt": attempt,
+                **reader_config,
                 "start": time.time(),
                 "success": False,
             }

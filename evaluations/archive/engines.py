@@ -18,6 +18,30 @@ class ApiKey:
     key_secret: str
 
 
+class RequestFailed(RuntimeError):
+    def __init__(self, method, url, status, body):
+        super().__init__(f"{method} {url.split('?')[0]}: {status} {body!r}")
+        self.status = status
+        self.batch_retry_ms = None
+        if status == 429:
+            try:
+                details = json.loads(body)
+            except (ValueError, UnicodeDecodeError):
+                return
+            if (
+                isinstance(details, dict)
+                and details.get("retryable") is True
+                and details.get("code")
+                in (
+                    "table_backpressured",
+                    "dense_repair_backpressure",
+                )
+            ):
+                delay = details.get("retry_after_ms")
+                if type(delay) is int and delay >= 0:
+                    self.batch_retry_ms = max(50, delay)
+
+
 def call(url, method, body=None, auth=None, content_type="application/json"):
     data = (
         body
@@ -42,9 +66,8 @@ def call(url, method, body=None, auth=None, content_type="application/json"):
             raw = r.read()
             return json.loads(raw) if raw else {}
     except HTTPError as e:
-        raise RuntimeError(
-            f"{method} {url.split('?')[0]}: {e.code} {e.read(500)!r}"
-        ) from e
+        with e:
+            raise RequestFailed(method, url, e.code, e.read(500)) from e
 
 
 def filters(q):
@@ -307,7 +330,7 @@ class Antfly:
             )
             self.readers[tenant] = login + ":" + password
 
-    def insert(self, rows, *, timings=None):
+    def insert(self, rows, *, timings=None, retry_deadline=None):
         start = time.monotonic()
         docs = {
             r["id"]: {
@@ -316,13 +339,31 @@ class Antfly:
             }
             for r in rows
         }
-        body = {"inserts": docs, "sync_level": self.sync_level}
+        body = json.dumps({"inserts": docs, "sync_level": self.sync_level}).encode()
+        encoded = time.monotonic()
+        deadline = encoded + 120 if retry_deadline is None else retry_deadline
         if timings is not None:
-            body = json.dumps(body).encode()
-            encoded = time.monotonic()
             timings["client_encode_seconds"] = encoded - start
             timings["request_bytes"] = len(body)
-        result = call(self.base + self.path + "/batch", "POST", body, self.admin)
+        while True:
+            try:
+                result = call(
+                    self.base + self.path + "/batch", "POST", body, self.admin
+                )
+                break
+            except RequestFailed as exc:
+                delay_ms = exc.batch_retry_ms
+                if delay_ms is None or delay_ms >= (deadline - time.monotonic()) * 1000:
+                    raise
+                delay = delay_ms / 1000
+                if timings is not None:
+                    timings["write_retries"] = timings.get("write_retries", 0) + 1
+                    timings["retry_sleep_seconds"] = (
+                        timings.get("retry_sleep_seconds", 0.0) + delay
+                    )
+                time.sleep(delay)
+                if time.monotonic() >= deadline:
+                    raise
         if timings is not None:
             timings["request_through_ack_seconds"] = time.monotonic() - encoded
         if result.get("status") != "committed":
@@ -607,19 +648,52 @@ class Vespa:
         ]
 
 
+MAX_INFLIGHT_READS = 8
+
+
 class Pg:
-    def __init__(self, url, name):
+    def __init__(self, url, name, *, reader_pool_size=MAX_INFLIGHT_READS):
         import psycopg
 
         self.writer = psycopg.connect(url, autocommit=True)
+        self.reader_pool_size = reader_pool_size
         self.match_any_lexeme = False
         self.name = name
         self.readers = {}
 
-    def create(self, dim):
-        import psycopg
-        from psycopg import sql
+    def open_reader_pool(self, tenant, role, password):
         from psycopg.conninfo import make_conninfo
+
+        dsn = make_conninfo(self.writer.info.dsn, user=role, password=password)
+        pool = self.reader_pool(dsn, self.reader_pool_size)
+        self.readers[tenant] = pool
+        pool.open(wait=True)
+        return pool
+
+    @staticmethod
+    def reader_pool(dsn, size):
+        from psycopg_pool import ConnectionPool
+
+        return ConnectionPool(
+            dsn,
+            kwargs={"autocommit": True},
+            configure=Pg.configure_reader,
+            min_size=size,
+            max_size=size,
+            open=False,
+        )
+
+    @staticmethod
+    def configure_reader(connection):
+        connection.execute("SET hnsw.iterative_scan = strict_order")
+
+    def close(self):
+        for pool in self.readers.values():
+            pool.close()
+        self.writer.close()
+
+    def create(self, dim):
+        from psycopg import sql
 
         self.writer.execute("CREATE EXTENSION IF NOT EXISTS vector")
         self.writer.execute(f"""CREATE TABLE {self.name}(id text PRIMARY KEY, tenant text NOT NULL, page text NOT NULL,
@@ -650,10 +724,7 @@ class Pg:
                     f"CREATE POLICY {tenant}_read ON {self.name} FOR SELECT TO {{}} USING(tenant={{}})"
                 ).format(role, sql.Literal(tenant))
             )
-            self.readers[tenant] = psycopg.connect(
-                make_conninfo(self.writer.info.dsn, user=name, password=password),
-                autocommit=True,
-            )
+            self.open_reader_pool(tenant, name, password)
 
     def evolve(self):
         self.writer.execute(
@@ -703,7 +774,7 @@ class Pg:
     def read_table(self, tenant):
         return self.name
 
-    def search(self, q, vector, mode, depth):
+    def search(self, q, vector, mode, depth, *, timings=None):
         from psycopg.types.json import Jsonb
 
         args, where = [], "true"
@@ -722,9 +793,15 @@ class Pg:
         else:
             order = "vec <=> %s::vector"
             args.append(str(vector))
-        reader = self.readers[q["tenant"]]
-        reader.execute("SET hnsw.iterative_scan = strict_order")
-        return reader.execute(
-            f"SELECT id,page FROM {self.read_table(q['tenant'])} WHERE {where} ORDER BY {order} LIMIT %s",
-            [*args, depth],
-        ).fetchall()
+        statement = f"SELECT id,page FROM {self.read_table(q['tenant'])} WHERE {where} ORDER BY {order} LIMIT %s"
+        params = [*args, depth]
+        started = time.monotonic()
+        with self.readers[q["tenant"]].connection() as reader:
+            acquired = time.monotonic()
+            if timings is not None:
+                timings["pool_wait_seconds"] = acquired - started
+            try:
+                return reader.execute(statement, params).fetchall()
+            finally:
+                if timings is not None:
+                    timings["execute_fetch_seconds"] = time.monotonic() - acquired

@@ -8,6 +8,7 @@ import math
 import threading
 import uuid
 from collections import Counter
+from contextlib import ExitStack
 from pathlib import Path
 
 from compare import observations
@@ -211,17 +212,26 @@ def replay(engine_name, endpoint, path):
     prefix = "pdf" + uuid.uuid4().hex[:8]
     schemas = {}
 
-    def adapter(gen):
-        name = prefix + gen
-        if engine_name == "antfly":
-            return Antfly(endpoint, name, "write", access="api_key")
-        if engine_name == "vespa":
-            return Vespa(endpoint, name, schemas)
-        return {"postgres": Pg, "opensearch": OpenSearch, "lance": Lance}[engine_name](
-            endpoint, name
-        )
+    with ExitStack() as resources:
 
-    a, b = adapter("a"), adapter("b")
+        def adapter(gen):
+            name = prefix + gen
+            if engine_name == "antfly":
+                return Antfly(endpoint, name, "write", access="api_key")
+            if engine_name == "vespa":
+                return Vespa(endpoint, name, schemas)
+            if engine_name == "postgres":
+                engine = Pg(endpoint, name, reader_pool_size=2)
+                resources.callback(engine.close)
+                return engine
+            return {"opensearch": OpenSearch, "lance": Lance}[engine_name](
+                endpoint, name
+            )
+
+        return replay_generations(engine_name, raw, data, adapter("a"), adapter("b"))
+
+
+def replay_generations(engine_name, raw, data, a, b):
     qvec, second = data["queries"]
 
     def query(engine, text=QUESTION, vector=qvec, mode="dense", tenant="public"):
