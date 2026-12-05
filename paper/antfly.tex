@@ -49,7 +49,10 @@ scanned pages, and index the resulting passages. When we switched embedding
 models, a query already in flight finished with its original encoder and
 index. In a separate archive experiment, Antfly and a PostgreSQL pipeline
 both preserved the appendix citation after a ledger correction and hid a
-graph path from a reader who lost access to an intermediate node.
+graph path from a reader who lost access to an intermediate node. In our
+paired lifecycle implementations, Antfly passed the same restart and
+authorization checks with 123 lines of application code to PostgreSQL's
+351 and one fewer service.
 \end{abstract}
 
 \maketitle
@@ -428,8 +431,8 @@ and policy epoch before publishing. On a tenant change the application
 updates the source and the permissions on existing artifacts in one
 transaction. The worker can fail and restart independently of PostgreSQL.
 
-In the paired implementations, the Antfly adapter comprised 123 lines of
-Python and the PostgreSQL adapter 42, plus 309 for its outbox service.
+The paired implementations used 123 lines of application code for Antfly
+and 351 for PostgreSQL (42 in its adapter and 309 in its outbox service).
 We counted physical lines containing code in the frozen trial sources,
 including declarations and embedded SQL. The shared frontend and model
 access accounted for another 125 lines on each side. We excluded benchmark
@@ -498,15 +501,25 @@ new attribute, and LanceDB added a column. For those three adapters the
 application supplied the tenant predicate.
 
 All five engines received the same publisher text, chunks and query vectors.
-Each of 408 tenant/filter variants could return 20 distinct pages.
-Table~\ref{tab:officeqa-recall} gives hybrid retrieval results for the
-evolved schema on generation A. The last column requires every eligible
-cited page for a variant to appear in the first 20. PostgreSQL's full-question
-lexical parser returned no hits on 396 variants. Vespa returned no dense hits
-on 20. For Antfly and LanceDB, lexical-only recall was 19.72\% and 18.12\%,
-and dense-only recall was 15.64\% and 16.03\%. The paired hybrid recall
-difference, weighting each original question equally, was $+1.2$ percentage
-points (95\% bootstrap interval $[-1.0,+3.8]$).
+For each of 408 tenant/filter variants, each channel returned up to 100
+candidates before fusion and deduplication to 20 physical pages.
+Table~\ref{tab:officeqa-recall} scores the fraction of eligible cited pages
+retrieved. An answer on another page earns no citation credit, even if correct.
+The last column gives the share of variants with every eligible citation.
+
+PostgreSQL's English \texttt{websearch\_to\_tsquery} ordinarily requires all
+unquoted terms in the question. On 396 of 408 variants its lexical channel
+was empty, so its hybrid ranking came entirely from dense retrieval. In a
+separate paired replay, matching any lexeme produced lexical hits on all
+408 variants, but hybrid recall fell from 11.11\% to 9.65\%. Vespa returned
+no dense hits on 20 variants. Lexical-only and dense-only recall were
+19.72\% and 15.64\% for Antfly, and 18.12\% and 16.03\% for LanceDB.
+
+Antfly had the highest mean recall across variants. OpenSearch retrieved
+every citation more often. Giving each of the 90 original questions equal
+weight, the paired hybrid recall difference was $+3.85$ percentage points
+against OpenSearch (95\% bootstrap interval $[+0.57,+7.83]$) and $+1.22$
+against LanceDB ($[-0.97,+3.82]$).
 
 \begin{table}[t]
   \caption{Eligible citation retrieval on OfficeQA Pro v2. All five adapters returned zero ineligible pages.}
@@ -526,18 +539,47 @@ points (95\% bootstrap interval $[-1.0,+3.8]$).
 \end{table}
 
 \paragraph{Serving through encoder replacement.}
-A shared application-side BGE worker re-embedded 251,707 distinct chunks
-for each engine. The client switched generations after verifying searchable
-coverage and probing B with its matching encoder. In one native macOS trial
-per engine, Antfly and LanceDB each published 616,832 searchable B rows.
-At two arrivals/s their serving-only p95s were 466 and 815\,ms. During
-replacement they were 455 and 825\,ms. All 11,719 and 11,308 scheduled
-reads completed, respectively, with zero ineligible pages. The client
-issued lexical and dense requests in sequence and combined the results.
-In separate Linux VM trials on the same host, OpenSearch and Vespa reached
-the same B row count. PostgreSQL reached it in a follow-up that used a
-known-positive lexical readiness probe. The artifact reports the original
-probe failure, build durations and per-engine resource limits~\cite{antfly-paper-repo}.
+A shared BGE worker re-embedded 251,707 distinct chunks per engine,
+producing 616,832 searchable B rows. The client issued lexical and dense
+requests in sequence and fused the results to give every engine the same
+candidate budgets and fusion rule. This clock includes both calls and their
+dispatch delay. Appendix~\ref{app:hybrid-latency} times a single native
+Antfly hybrid request.
+
+\begin{table}[t]
+  \caption{Encoder replacement with fresh inference. Time to B readiness
+  includes model calls. A read p95 runs from scheduled arrival through
+  completion at two arrivals/s during replacement.}
+  \label{tab:encoder-replacement}
+  \centering\small
+  \begin{tabular}{@{}llrr@{}}
+    \toprule
+    Engine & Deployment & B ready (min) & A p95 (ms) \\
+    \midrule
+    Antfly & macOS & 97.65 & 455 \\
+    LanceDB & macOS & 94.23 & 825 \\
+    OpenSearch & Linux VM & 93.02 & 160 \\
+    Vespa & Linux VM & 122.95 & 159 \\
+    PostgreSQL & Linux VM & 103.20 & 418 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Table~\ref{tab:encoder-replacement} reports one completed build per engine
+on one host. Model calls occupied 89.77 minutes for Antfly and 91.97 for
+LanceDB. All scheduled A reads completed in the five reported runs.
+PostgreSQL's original probe returned no lexical hits on A. Its follow-up
+used query 284, the first query with hits on both channels across all five
+A indexes, and retained all 408 variants for traffic and scoring.
+
+Before replacement, lexical request p95 was 297\,ms for Antfly and
+34\,ms for OpenSearch. Antfly ran natively with a row policy and Basic
+authentication. OpenSearch ran in a six-vCPU, 12-GiB Linux VM with an
+application filter. On a separate 4,096-row protected table, switching
+Antfly from Basic to an API key reduced lexical p95 from 49.79 to
+1.28\,ms. On one long OfficeQA question with
+an API key, a subsequent scoring change reduced median scoring time from
+303 to 37\,ms with identical ranked results~\cite{antfly-paper-repo}.
 
 \paragraph{Changing the document representation.} On the shared-input
 PDF fixture, all five adapters retrieved the cited page from both image
@@ -558,31 +600,40 @@ service.
 On the full OfficeQA corpus, both systems served tenant-scoped reads on
 290,936 image rows while loading precomputed passage vectors. Both systems
 reached cutover with 3,901,463 searchable passage rows after an eligible
-passage probe succeeded. At two scheduled reads per second during
-replacement, the client reached its eight-request limit on 0.46\% of
-arrivals in the Antfly run and 6.98\% in the PostgreSQL run. Every
-dispatched read completed and returned eligible pages. The trials used
-successive scheduler versions and each covered its own replacement window.
-After cutover, lexical, dense and hybrid retrieval each
-returned zero ineligible pages across 408 scoped queries in both systems.
+passage probe succeeded. Table~\ref{tab:passage-replacement} gives
+the elapsed time from B creation through that probe. More than 97\% of
+each interval elapsed before the final write acknowledgement. The
+PostgreSQL adapter inserted batches into a shared row-secured table with
+an existing HNSW index in a four-vCPU, 8-GiB Linux VM. Antfly ran natively
+on the same Mac with scoped API keys.
+
+\begin{table}[t]
+  \caption{Passage replacement with frozen vectors. B ready includes
+  ingestion and searchable publication. A latency measures scheduled
+  arrival to completion for successful dense reads at two arrivals/s.
+  Drops count arrivals at the eight-request client limit.}
+  \label{tab:passage-replacement}
+  \centering\small
+  \begin{tabular}{@{}lrrrr@{}}
+    \toprule
+    Engine (scheduler) & B ready (h) & p95 (ms) & p99 (ms) & Drops \\
+    \midrule
+    Antfly (v2)     & 1.42  & 190   & 196    & 0 \\
+    PostgreSQL (v2) & 55.19 & 4,895 & 10,885 & 27,748 \\
+    Antfly (v3)     & 2.52  & 389   & 1,017  & 84 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The two v2 runs scheduled 10,196 and 397,366 arrivals over their respective
+builds. Antfly v2 missed one final slot. Antfly v3 accounted for all 18,140
+arrivals. Every dispatched read returned eligible pages. After cutover,
+both engines returned zero ineligible pages across 408 scoped queries per
+channel. On the 90 original questions, passage hybrid recall was 17.20\%
+and 18.99\% in the two Antfly runs and 11.71\% for PostgreSQL, whose
+lexical-only recall was 0.14\% and dense-only recall was 11.78\%.
 End-to-end answer accuracy and independently
 adjudicated real-page graph accuracy remain unreported~\cite{antfly-paper-repo}.
-
-\paragraph{Hybrid read latency.} A physical LSM maintenance turn could
-invalidate a parallel lexical and vector search and force a serial retry.
-Change \#1814 aligned maintenance scheduling with compaction eligibility
-and preserved the read revision across physical maintenance. On the same Apple M4 Max host (36 GiB),
-we compared the merge against its immediate parent using uninstrumented
-ReleaseFast builds. This client timed one native hybrid HTTP request from
-dispatch through response decoding. The encoder-replacement trial above
-timed two sequential requests and client fusion from scheduled arrival. Each build served the same 408 tenant-filtered queries
-twice per phase on fresh copies of the 616,832-row snapshot, reversing build
-order for the second pair. Serving-only HTTP p95 fell from 120.84 to
-93.94\,ms (22.3\%). With 22,528 writes to a separate table, it fell from
-101.74 to 83.76\,ms (17.7\%). All 3,264 reads completed with identical
-ordered IDs, scores and top pages. Write retries varied across trials, so
-the serving-only pair gives the cleaner estimate. The artifact records the
-individual trials, write delays and exact commits.
 
 %--------------------------------------------------------------------------
 \section{Future directions}
@@ -649,5 +700,19 @@ next index builder, and the database should own its contract.
     \bottomrule
   \end{tabularx}
 \end{table}
+
+\section{Native hybrid read latency}
+\label{app:hybrid-latency}
+Physical LSM maintenance could invalidate a parallel hybrid query and
+force a serial retry. Change \#1814 preserved the read revision during
+maintenance and scheduled compaction only when eligible. We compared the
+merge and its parent on the same M4 Max (36 GiB) using uninstrumented
+ReleaseFast builds and fresh copies of the 616,832-row snapshot. Each
+build served 408 scoped queries twice per phase in opposite build orders.
+Native hybrid HTTP p95 from dispatch through decoding fell from 120.84 to
+93.94\,ms serving alone (22.3\%) and from 101.74 to 83.76\,ms during
+22,528 writes to another table (17.7\%). All 3,264 reads completed with
+identical ranked IDs, scores and top pages. Write retries varied across
+trials~\cite{antfly-paper-repo}.
 
 \end{document}

@@ -29,6 +29,16 @@ All three attempts completed the 408-read baseline and cut over from 290,936 sea
 
 Every dispatched read returned eligible pages. All three attempts failed the stricter requirement to complete every scheduled arrival. In the first Antfly run, the v2 scheduler missed the final arrival, due 35 ms before readiness. In the Antfly v3 repetition and the PostgreSQL v2 run, every slot was accounted for. The client dropped arrivals when all eight requests were in flight. The schedule spans each engine’s replacement window, so the totals cover different durations. Scheduler versions identify separate trials.
 
+The retained trial receipts also record the monotonic elapsed time from immediately before B creation through searchable coverage and a successful scoped probe (`b_ready_seconds`). The last acknowledged write has its own clock (`b_writes_complete_seconds`). Both exclude vector generation. The table gives nearest-rank percentiles of `completed - arrival` for successful dense reads on A scheduled during each build. Capacity drops and the missing v2 slot appear separately above.
+
+| Engine and scheduler | Last B write (h) | B ready (h) | A read p95 (ms) | A read p99 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Antfly v2 | 1.38 | 1.42 | 190 | 196 |
+| PostgreSQL v2 | 55.11 | 55.19 | 4,895 | 10,885 |
+| Antfly v3 | 2.50 | 2.52 | 389 | 1,017 |
+
+Over 97% of each interval elapsed before the final write acknowledgement. Antfly ran natively on the Mac. The campaign launcher allocated four vCPUs and 8 GiB to the PostgreSQL Linux VM on that host. The PostgreSQL adapter used batched inserts into a shared RLS table with its HNSW index already present. These times characterize the tested load paths. The receipts do not isolate the cost of any individual write or index operation. [Loader and clocks](../compare.py) · [Database adapters](../engines.py)
+
 | Citation recall@20, 90 original questions | Image dense A | Passage dense B | Passage lexical B | Passage hybrid B |
 | --- | ---: | ---: | ---: | ---: |
 | Antfly v2 | 11.28% | 16.42% | 8.84% | 17.20% |

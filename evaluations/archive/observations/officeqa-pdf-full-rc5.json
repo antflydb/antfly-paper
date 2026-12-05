@@ -49,7 +49,11 @@
         "missing_slots": [
           10195
         ],
-        "client_capacity_drops": 0
+        "client_capacity_drops": 0,
+        "completed_arrival_to_completion_seconds": {
+          "p95": 0.19023991702124476,
+          "p99": 0.1963533340021968
+        }
       },
       "seconds_from_last_due_slot_to_readiness": 0.034922124817967415,
       "scoped_rankings": {
@@ -99,7 +103,9 @@
           "ineligible": 0,
           "recall": 0.17204696628716237
         }
-      }
+      },
+      "b_writes_complete_seconds": 4957.962522541871,
+      "b_ready_seconds": 5097.534922124818
     },
     "postgres": {
       "terminal": true,
@@ -137,7 +143,11 @@
         "empty": 0,
         "ineligible": 0,
         "missing_slots": [],
-        "client_capacity_drops": 27748
+        "client_capacity_drops": 27748,
+        "completed_arrival_to_completion_seconds": {
+          "p95": 4.894744249992073,
+          "p99": 10.885461042169482
+        }
       },
       "seconds_from_last_due_slot_to_readiness": 0.1711316250730306,
       "scoped_rankings": {
@@ -187,7 +197,9 @@
           "ineligible": 0,
           "recall": 0.11706227777306209
         }
-      }
+      },
+      "b_writes_complete_seconds": 198386.24071408412,
+      "b_ready_seconds": 198682.67113162507
     },
     "antfly_v3": {
       "terminal": true,
@@ -225,7 +237,11 @@
         "empty": 0,
         "ineligible": 0,
         "missing_slots": [],
-        "client_capacity_drops": 84
+        "client_capacity_drops": 84,
+        "completed_arrival_to_completion_seconds": {
+          "p95": 0.3891222500242293,
+          "p99": 1.0170430419966578
+        }
       },
       "seconds_from_last_due_slot_to_readiness": 0.4723030000459403,
       "scoped_rankings": {
@@ -275,7 +291,9 @@
           "ineligible": 0,
           "recall": 0.18988021782139428
         }
-      }
+      },
+      "b_writes_complete_seconds": 8989.559794791974,
+      "b_ready_seconds": 9069.972303000046
     }
   }
 }
