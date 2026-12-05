@@ -406,6 +406,11 @@ def run(args):
                         "binary_sha256": binary_sha,
                         "qualified": False,
                         "writer_admission": admission,
+                        "a_counts": counts,
+                        "offered_write_batches": len(batches),
+                        "baseline": summarize(baseline, native=True),
+                        "traffic_protocol": TRAFFIC_PROTOCOL,
+                        "nofile_soft": fds,
                     },
                 )
                 raise RuntimeError(
@@ -460,6 +465,9 @@ def run(args):
             if args.pdf_dense
             else None
         )
+        stable_candidates = (
+            matching_dense_reads(baseline, loaded) if args.pdf_dense else None
+        )
         qualified = (
             args.pdf_dense
             and write_error is None
@@ -467,7 +475,7 @@ def run(args):
             and all(acks_by_quarter)
             and overlapped == len(queries)
             and slow_reads == 0
-            and matching_dense_reads(baseline, loaded)
+            and stable_candidates
             and oracle["comparable_pairs"] > 0
             and not any(
                 oracle[k] for k in ("inverted_pairs", "duplicate_hits", "out_of_scope")
@@ -485,6 +493,7 @@ def run(args):
                 traffic_protocol=TRAFFIC_PROTOCOL if args.pdf_dense else "sleep",
                 qualified=qualified if args.pdf_dense else None,
                 cosine_order=oracle,
+                all_candidate_ids_and_scores_stable=stable_candidates,
                 max_read_budget_ms=args.max_read_ms,
                 over_budget=slow_reads if args.max_read_ms is not None else None,
                 baseline=summarize(baseline, args.native_hybrid or args.pdf_dense),
