@@ -1,0 +1,420 @@
+{
+  "protocol": "408 warmed tenant-scoped dense reads at two arrivals per second, then 408 more during paced writes to a separate passage table. One native open at a time. Each run restores the same private database snapshot.",
+  "control_commit": "523efd339fbcc5408c084ec0fd9a618d7b78b844",
+  "candidate_commit": "dd6e2ed04290c153f18ec79519dad756161a7970",
+  "candidate_source_tree": "2a71662929651e2dcfde6822f80d4ed7697b43b7",
+  "candidate_build": "ReleaseFast, isolated detached checkout verified clean before and after compilation",
+  "source_image_rows": 290936,
+  "retained_passage_rows": 3901463,
+  "runs": {
+    "control": {
+      "summary_sha256": "aede962de9aa042db436a0a0758e33897da953dd14003123f842a0e518fd46b5",
+      "binary_sha256": "a0d88b1c2ec7d534197635d164d35346d3cab6166f68da4c5ee060a5669e7bf3",
+      "nofile_soft": 65536,
+      "a_counts": {
+        "full_text_index_v0": 290936,
+        "vec": 290936
+      },
+      "b_counts": {
+        "full_text_index_v0": 22528,
+        "vec": 22528
+      },
+      "native_hybrid": false,
+      "pdf_dense": true,
+      "traffic_protocol": "scheduled-a-reads-v3",
+      "qualified": true,
+      "cosine_order": {
+        "comparable_pairs": 2019295,
+        "inverted_pairs": 0,
+        "duplicate_hits": 0,
+        "out_of_scope": 0,
+        "tolerance": 1e-06
+      },
+      "max_read_budget_ms": 1000.0,
+      "over_budget": 0,
+      "baseline": {
+        "scheduled": 408,
+        "completed": 408,
+        "missed": 0,
+        "errors": {},
+        "ineligible": 0,
+        "p95_ms": 48.878,
+        "p99_ms": 100.201,
+        "max_ms": 608.299,
+        "http_p95_ms": 48.041,
+        "dispatch_lag_p95_ms": 1.074,
+        "http_p99_ms": 99.48,
+        "dispatch_lag_p99_ms": 2.03,
+        "http_max_ms": 607.992,
+        "dispatch_lag_max_ms": 3.064
+      },
+      "during": {
+        "scheduled": 408,
+        "completed": 408,
+        "missed": 0,
+        "errors": {},
+        "ineligible": 0,
+        "p95_ms": 278.998,
+        "p99_ms": 569.03,
+        "max_ms": 979.741,
+        "http_p95_ms": 278.619,
+        "dispatch_lag_p95_ms": 0.414,
+        "http_p99_ms": 568.638,
+        "dispatch_lag_p99_ms": 7.335,
+        "http_max_ms": 979.497,
+        "dispatch_lag_max_ms": 40.845
+      },
+      "write_batches": 176,
+      "writer_admission": {
+        "seconds": 1.094882084056735,
+        "write_retries": 0,
+        "acknowledged_rows": 128,
+        "error": null
+      },
+      "offered_write_batches": 176,
+      "write_retries": 0,
+      "write_error": null,
+      "last_write_seconds": 208.99128262489103,
+      "last_read_seconds": 203.51475449977443,
+      "completed_before_last_write": 408,
+      "write_acks_during_reads": 170,
+      "write_acks_by_read_window_quarter": [
+        43,
+        42,
+        33,
+        52
+      ],
+      "latest_write_dispatch_lag_ms": 27432.132,
+      "baseline_during_rank_changes": 0,
+      "baseline_during_comparable": 408,
+      "queries_sha256": "e37f68aee562524490c9f5f38796c339dd1a48c45e85e388b402f4cee7eaee02",
+      "judgments_sha256": "5002d61477bce580518a9725802f1e7abd7e8ee0a984f54d6a8d7affe209e2a2",
+      "b_ids_sha256": "de495739b3c5ee39e9ef192e2d825272c74bc88f63ba2349617c24f3a918fd91",
+      "b_input_sha256": "ed3c681b17e8646280aa2217e52a59a377f1a643136d123a74a92b6c8177459e",
+      "concurrent_rankings_matching_control_baseline": 408,
+      "slowest_concurrent_http_reads": [
+        {
+          "scheduled_s": 28.0,
+          "completion_s": 28.98,
+          "http_ms": 979.497
+        },
+        {
+          "scheduled_s": 53.5,
+          "completion_s": 54.216,
+          "http_ms": 715.348
+        },
+        {
+          "scheduled_s": 54.0,
+          "completion_s": 54.585,
+          "http_ms": 584.304
+        },
+        {
+          "scheduled_s": 51.5,
+          "completion_s": 52.076,
+          "http_ms": 575.872
+        },
+        {
+          "scheduled_s": 56.0,
+          "completion_s": 56.569,
+          "http_ms": 568.638
+        }
+      ],
+      "write_activity_during_slowest_http_read": {
+        "acks_during": 1,
+        "previous_ack_s": 27.99,
+        "next_ack_s": 30.255,
+        "overlapping_batches": [
+          {
+            "sent_s": 28.805,
+            "ack_s": 28.956
+          }
+        ]
+      },
+      "observed_recovery_markers_during_reads": [],
+      "logged_write_backpressure_classes": {},
+      "resource_counter_ranges": {
+        "antfly_resource_hard_limit_rejections_total": {
+          "min": 0.0,
+          "max": 0.0
+        }
+      }
+    },
+    "pinned-1": {
+      "summary_sha256": "02664c4fd8959be309dc1a79f45dd9a6f84bf6d15c7d5c0d26c27cd8c01cc8e6",
+      "binary_sha256": "0c80211a9101028445cb7faf69804fe1304f7c24691d76d9aa147c5c84f0af8e",
+      "nofile_soft": 65536,
+      "a_counts": {
+        "full_text_index_v0": 290936,
+        "vec": 290936
+      },
+      "b_counts": {
+        "full_text_index_v0": 21760,
+        "vec": 21760
+      },
+      "native_hybrid": false,
+      "pdf_dense": true,
+      "traffic_protocol": "scheduled-a-reads-v3",
+      "qualified": false,
+      "cosine_order": {
+        "comparable_pairs": 2019295,
+        "inverted_pairs": 0,
+        "duplicate_hits": 0,
+        "out_of_scope": 0,
+        "tolerance": 1e-06
+      },
+      "max_read_budget_ms": 1000.0,
+      "over_budget": 0,
+      "baseline": {
+        "scheduled": 408,
+        "completed": 408,
+        "missed": 0,
+        "errors": {},
+        "ineligible": 0,
+        "p95_ms": 48.884,
+        "p99_ms": 51.659,
+        "max_ms": 442.384,
+        "http_p95_ms": 48.316,
+        "dispatch_lag_p95_ms": 0.473,
+        "http_p99_ms": 51.013,
+        "dispatch_lag_p99_ms": 0.708,
+        "http_max_ms": 441.841,
+        "dispatch_lag_max_ms": 1.905
+      },
+      "during": {
+        "scheduled": 408,
+        "completed": 408,
+        "missed": 0,
+        "errors": {},
+        "ineligible": 0,
+        "p95_ms": 74.946,
+        "p99_ms": 249.148,
+        "max_ms": 451.361,
+        "http_p95_ms": 74.501,
+        "dispatch_lag_p95_ms": 0.764,
+        "http_p99_ms": 248.882,
+        "dispatch_lag_p99_ms": 13.113,
+        "http_max_ms": 451.136,
+        "dispatch_lag_max_ms": 29.018
+      },
+      "write_batches": 170,
+      "writer_admission": {
+        "seconds": 2.501801624894142,
+        "write_retries": 0,
+        "acknowledged_rows": 128,
+        "error": null
+      },
+      "offered_write_batches": 176,
+      "write_retries": 190,
+      "write_error": "write_backpressure_deadline",
+      "last_write_seconds": 202.0124595409725,
+      "last_read_seconds": 203.52671066578478,
+      "completed_before_last_write": 404,
+      "write_acks_during_reads": 169,
+      "write_acks_by_read_window_quarter": [
+        43,
+        36,
+        46,
+        44
+      ],
+      "latest_write_dispatch_lag_ms": 6417.591,
+      "baseline_during_rank_changes": 0,
+      "baseline_during_comparable": 408,
+      "queries_sha256": "e37f68aee562524490c9f5f38796c339dd1a48c45e85e388b402f4cee7eaee02",
+      "judgments_sha256": "5002d61477bce580518a9725802f1e7abd7e8ee0a984f54d6a8d7affe209e2a2",
+      "b_ids_sha256": "de495739b3c5ee39e9ef192e2d825272c74bc88f63ba2349617c24f3a918fd91",
+      "b_input_sha256": "ed3c681b17e8646280aa2217e52a59a377f1a643136d123a74a92b6c8177459e",
+      "concurrent_rankings_matching_control_baseline": 408,
+      "slowest_concurrent_http_reads": [
+        {
+          "scheduled_s": 167.5,
+          "completion_s": 167.951,
+          "http_ms": 451.136
+        },
+        {
+          "scheduled_s": 58.5,
+          "completion_s": 58.874,
+          "http_ms": 373.607
+        },
+        {
+          "scheduled_s": 151.5,
+          "completion_s": 151.872,
+          "http_ms": 371.3
+        },
+        {
+          "scheduled_s": 164.5,
+          "completion_s": 164.784,
+          "http_ms": 283.681
+        },
+        {
+          "scheduled_s": 145.0,
+          "completion_s": 145.249,
+          "http_ms": 248.882
+        }
+      ],
+      "write_activity_during_slowest_http_read": {
+        "acks_during": 0,
+        "previous_ack_s": 166.63,
+        "next_ack_s": 169.218,
+        "overlapping_batches": [
+          {
+            "sent_s": 166.63,
+            "ack_s": 169.218
+          }
+        ]
+      },
+      "observed_recovery_markers_during_reads": [],
+      "logged_write_backpressure_classes": {
+        "ResourceBudgetExceeded": 8
+      },
+      "resource_counter_ranges": {
+        "antfly_resource_hard_limit_rejections_total": {
+          "min": 0.0,
+          "max": 0.0
+        }
+      }
+    },
+    "pinned-2": {
+      "summary_sha256": "2dbc23b23312995064a24cfbca953139afc713bd0bcd0dacda0e4fceae5ac13d",
+      "binary_sha256": "0c80211a9101028445cb7faf69804fe1304f7c24691d76d9aa147c5c84f0af8e",
+      "nofile_soft": 65536,
+      "a_counts": {
+        "full_text_index_v0": 290936,
+        "vec": 290936
+      },
+      "b_counts": {
+        "full_text_index_v0": 22528,
+        "vec": 22528
+      },
+      "native_hybrid": false,
+      "pdf_dense": true,
+      "traffic_protocol": "scheduled-a-reads-v3",
+      "qualified": true,
+      "cosine_order": {
+        "comparable_pairs": 2019295,
+        "inverted_pairs": 0,
+        "duplicate_hits": 0,
+        "out_of_scope": 0,
+        "tolerance": 1e-06
+      },
+      "max_read_budget_ms": 1000.0,
+      "over_budget": 0,
+      "baseline": {
+        "scheduled": 408,
+        "completed": 408,
+        "missed": 0,
+        "errors": {},
+        "ineligible": 0,
+        "p95_ms": 46.756,
+        "p99_ms": 48.874,
+        "max_ms": 54.5,
+        "http_p95_ms": 46.143,
+        "dispatch_lag_p95_ms": 0.414,
+        "http_p99_ms": 48.28,
+        "dispatch_lag_p99_ms": 0.488,
+        "http_max_ms": 53.932,
+        "dispatch_lag_max_ms": 0.661
+      },
+      "during": {
+        "scheduled": 408,
+        "completed": 408,
+        "missed": 0,
+        "errors": {},
+        "ineligible": 0,
+        "p95_ms": 71.777,
+        "p99_ms": 111.43,
+        "max_ms": 785.338,
+        "http_p95_ms": 67.939,
+        "dispatch_lag_p95_ms": 1.426,
+        "http_p99_ms": 110.936,
+        "dispatch_lag_p99_ms": 17.135,
+        "http_max_ms": 785.103,
+        "dispatch_lag_max_ms": 60.217
+      },
+      "write_batches": 176,
+      "writer_admission": {
+        "seconds": 0.10991075006313622,
+        "write_retries": 0,
+        "acknowledged_rows": 128,
+        "error": null
+      },
+      "offered_write_batches": 176,
+      "write_retries": 0,
+      "write_error": null,
+      "last_write_seconds": 210.6984374159947,
+      "last_read_seconds": 203.5213291249238,
+      "completed_before_last_write": 408,
+      "write_acks_during_reads": 170,
+      "write_acks_by_read_window_quarter": [
+        43,
+        42,
+        42,
+        43
+      ],
+      "latest_write_dispatch_lag_ms": 4878.964,
+      "baseline_during_rank_changes": 0,
+      "baseline_during_comparable": 408,
+      "queries_sha256": "e37f68aee562524490c9f5f38796c339dd1a48c45e85e388b402f4cee7eaee02",
+      "judgments_sha256": "5002d61477bce580518a9725802f1e7abd7e8ee0a984f54d6a8d7affe209e2a2",
+      "b_ids_sha256": "de495739b3c5ee39e9ef192e2d825272c74bc88f63ba2349617c24f3a918fd91",
+      "b_input_sha256": "ed3c681b17e8646280aa2217e52a59a377f1a643136d123a74a92b6c8177459e",
+      "concurrent_rankings_matching_control_baseline": 408,
+      "slowest_concurrent_http_reads": [
+        {
+          "scheduled_s": 24.0,
+          "completion_s": 24.785,
+          "http_ms": 785.103
+        },
+        {
+          "scheduled_s": 24.5,
+          "completion_s": 24.791,
+          "http_ms": 290.432
+        },
+        {
+          "scheduled_s": 117.5,
+          "completion_s": 117.672,
+          "http_ms": 171.496
+        },
+        {
+          "scheduled_s": 34.0,
+          "completion_s": 34.134,
+          "http_ms": 133.22
+        },
+        {
+          "scheduled_s": 96.0,
+          "completion_s": 96.111,
+          "http_ms": 110.936
+        }
+      ],
+      "write_activity_during_slowest_http_read": {
+        "acks_during": 0,
+        "previous_ack_s": 23.055,
+        "next_ack_s": 24.819,
+        "overlapping_batches": [
+          {
+            "sent_s": 24.07,
+            "ack_s": 24.819
+          }
+        ]
+      },
+      "observed_recovery_markers_during_reads": [
+        {
+          "observed_s": 24.806,
+          "native_vectors": 3901463,
+          "http_ms_finishing_within_half_second": [
+            785.103,
+            290.432,
+            16.867
+          ]
+        }
+      ],
+      "logged_write_backpressure_classes": {},
+      "resource_counter_ranges": {
+        "antfly_resource_hard_limit_rejections_total": {
+          "min": 0.0,
+          "max": 0.0
+        }
+      }
+    }
+  },
+  "excluded_runs": "Two preliminary trials used a binary compiled while its source checkout was changing. Only the two detached-checkout trials enter this comparison."
+}
