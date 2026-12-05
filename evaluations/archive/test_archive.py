@@ -425,23 +425,64 @@ class ArchiveTests(unittest.TestCase):
                 measure(engine, q, set(), True, 0)
 
     def test_paced_backfill_retries_committed_identity(self):
+        from engines import Antfly, RequestFailed
         from latency_backfill import backfill
 
-        engine = Mock()
-        throttle = RuntimeError('{"retryable":true,"retry_after_ms":1250}')
-        throttle.__cause__ = HTTPError("url", 429, "backpressured", {}, None)
-        engine.insert.side_effect = [throttle, None]
-        batch = [{"id": "one"}]
+        engine = Antfly("http://local", "b", "write", access="application")
+        body = b'{"code":"table_backpressured", "retryable":true,"retry_after_ms":1250}'
+        throttle = RequestFailed("POST", "url", 429, body)
+        batch = [{"id": "one", "vec": [1]}]
         with (
+            patch(
+                "engines.call", side_effect=[throttle, {"status": "committed"}]
+            ) as send,
             patch("latency_backfill.time.monotonic", return_value=1),
             patch("latency_backfill.time.sleep") as sleeper,
         ):
             writes, retries, error = backfill(engine, [batch], 1, 1.2)
         self.assertEqual((writes, retries, error), ([[0, 0]], 1, None))
-        self.assertEqual(
-            [args.args[0] for args in engine.insert.call_args_list], [batch, batch]
-        )
+        self.assertIs(send.call_args_list[0].args[2], send.call_args_list[1].args[2])
         sleeper.assert_any_call(1.25)
+        for code, payload, deadline in (
+            (429, body, 2),
+            (503, body, 20),
+            (429, b"{}", 20),
+        ):
+            with (
+                patch(
+                    "engines.call",
+                    side_effect=RequestFailed("POST", "url", code, payload),
+                ) as send,
+                patch("engines.time.monotonic", return_value=1),
+                patch("engines.time.sleep") as sleep,
+                self.assertRaises(RequestFailed),
+            ):
+                engine.insert(batch, retry_deadline=deadline)
+            send.assert_called_once()
+            sleep.assert_not_called()
+
+    def test_pdf_dense_qualification_requires_every_query_and_ordered_candidate(self):
+        from latency_backfill import matching_dense_reads
+
+        idle = [
+            dict(
+                id=i, hits=100, digest="pages", ids_digest="ids", score_digest="scores"
+            )
+            for i in range(408)
+        ]
+        self.assertTrue(matching_dense_reads(idle, idle))
+        self.assertFalse(matching_dense_reads(idle, idle[:-1]))
+        for change in (
+            {"hits": 0},
+            {"ids_digest": "reranked"},
+            {"score_digest": "changed"},
+            {"digest": "different pages"},
+            {"id": 4},
+        ):
+            self.assertFalse(matching_dense_reads(idle, [idle[0] | change] + idle[1:]))
+        self.assertFalse(
+            matching_dense_reads(idle, [{"error": "ineligible"}] + idle[1:])
+        )
 
     def test_backfill_arrival_cap_and_completed_percentiles(self):
         from latency_backfill import summarize, traffic

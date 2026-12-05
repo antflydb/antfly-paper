@@ -192,11 +192,16 @@ def load(
 
     def write_batch(rows):
         start = time.monotonic()
-        if batch_log is None:
-            engine.insert(rows)
-        else:
+        if batch_log is not None or (
+            metrics is not None and isinstance(engine, Antfly)
+        ):
             timings = {"rows": len(rows), "first_row": count}
             engine.insert(rows, timings=timings)
+            if metrics is not None and isinstance(engine, Antfly):
+                for key in ("write_retries", "retry_sleep_seconds"):
+                    metrics[key] = metrics.get(key, 0) + timings.get(key, 0)
+        else:
+            engine.insert(rows)
         elapsed = time.monotonic() - start
         if batch_log is not None:
             timings["write_call_seconds"] = elapsed

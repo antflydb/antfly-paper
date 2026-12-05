@@ -18,6 +18,30 @@ class ApiKey:
     key_secret: str
 
 
+class RequestFailed(RuntimeError):
+    def __init__(self, method, url, status, body):
+        super().__init__(f"{method} {url.split('?')[0]}: {status} {body!r}")
+        self.status = status
+        self.batch_retry_ms = None
+        if status == 429:
+            try:
+                details = json.loads(body)
+            except (ValueError, UnicodeDecodeError):
+                return
+            if (
+                isinstance(details, dict)
+                and details.get("retryable") is True
+                and details.get("code")
+                in (
+                    "table_backpressured",
+                    "dense_repair_backpressure",
+                )
+            ):
+                delay = details.get("retry_after_ms")
+                if type(delay) is int and delay >= 0:
+                    self.batch_retry_ms = max(50, delay)
+
+
 def call(url, method, body=None, auth=None, content_type="application/json"):
     data = (
         body
@@ -42,9 +66,8 @@ def call(url, method, body=None, auth=None, content_type="application/json"):
             raw = r.read()
             return json.loads(raw) if raw else {}
     except HTTPError as e:
-        raise RuntimeError(
-            f"{method} {url.split('?')[0]}: {e.code} {e.read(500)!r}"
-        ) from e
+        with e:
+            raise RequestFailed(method, url, e.code, e.read(500)) from e
 
 
 def filters(q):
@@ -307,7 +330,7 @@ class Antfly:
             )
             self.readers[tenant] = login + ":" + password
 
-    def insert(self, rows, *, timings=None):
+    def insert(self, rows, *, timings=None, retry_deadline=None):
         start = time.monotonic()
         docs = {
             r["id"]: {
@@ -316,13 +339,31 @@ class Antfly:
             }
             for r in rows
         }
-        body = {"inserts": docs, "sync_level": self.sync_level}
+        body = json.dumps({"inserts": docs, "sync_level": self.sync_level}).encode()
+        encoded = time.monotonic()
+        deadline = encoded + 120 if retry_deadline is None else retry_deadline
         if timings is not None:
-            body = json.dumps(body).encode()
-            encoded = time.monotonic()
             timings["client_encode_seconds"] = encoded - start
             timings["request_bytes"] = len(body)
-        result = call(self.base + self.path + "/batch", "POST", body, self.admin)
+        while True:
+            try:
+                result = call(
+                    self.base + self.path + "/batch", "POST", body, self.admin
+                )
+                break
+            except RequestFailed as exc:
+                delay_ms = exc.batch_retry_ms
+                if delay_ms is None or delay_ms >= (deadline - time.monotonic()) * 1000:
+                    raise
+                delay = delay_ms / 1000
+                if timings is not None:
+                    timings["write_retries"] = timings.get("write_retries", 0) + 1
+                    timings["retry_sleep_seconds"] = (
+                        timings.get("retry_sleep_seconds", 0.0) + delay
+                    )
+                time.sleep(delay)
+                if time.monotonic() >= deadline:
+                    raise
         if timings is not None:
             timings["request_through_ack_seconds"] = time.monotonic() - encoded
         if result.get("status") != "committed":
