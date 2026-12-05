@@ -9,6 +9,7 @@ import resource
 import secrets
 import subprocess
 import time
+from array import array
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
@@ -19,7 +20,7 @@ from arrival_schedule import TRAFFIC_PROTOCOL, arrival_window
 from compare import observations, wait_for_indexed_rows
 from corpus import chunk_rows
 from dataset import sha256_file
-from engines import Antfly, RequestFailed, call
+from engines import Antfly, RequestFailed, call, filters
 from evidence import is_pdf_migration
 from native_documents import publish
 from pdf_archive_campaign import port, stop
@@ -86,6 +87,7 @@ def measure(engine, q, eligible, native, begin, *, pdf_dense=False):
             "http_seconds": elapsed,
             "hits": len(hits),
             "digest": digest(list(dict.fromkeys(pages))[:20]),
+            **({"candidate_ids": [h["_id"] for h in hits]} if pdf_dense else {}),
             "ids_digest": digest([h["_id"] for h in hits]),
             "score_digest": digest([h["_score"] for h in hits]),
         }
@@ -188,6 +190,65 @@ def matching_dense_reads(baseline, loaded):
         and idle["ids_digest"] == active["ids_digest"]
         and idle["score_digest"] == active["score_digest"]
         for idle, active in zip(baseline, loaded, strict=True)
+    )
+
+
+def check_cosine_order(source_rows, queries, rows, eligible):
+    """Check returned candidates against frozen vectors and row metadata after timing."""
+    wanted = {key for row in rows for key in row.get("candidate_ids", [])}
+    found = {}
+
+    def unit(values):
+        norm = math.hypot(*values)
+        if not math.isfinite(norm) or not norm:
+            raise ValueError("invalid frozen cosine vector")
+        return array("d", (value / norm for value in values))
+
+    for source in source_rows:
+        vector = None
+        for tenant, fields in dict(source["views"], public={}).items():
+            key = hashlib.sha256((tenant + "\0" + source["id"]).encode()).hexdigest()
+            if key in wanted:
+                if vector is None:
+                    vector = unit(source["a"])
+                found[key] = (
+                    vector,
+                    dict(fields, tenant=tenant),
+                    source["page"].rsplit("#page=", 1)[0],
+                )
+        if len(found) == len(wanted):
+            break
+    if wanted != found.keys():
+        raise ValueError("unresolved candidate IDs in frozen A")
+    comparable = inverted = out_of_scope = duplicates = 0
+    for row, query in zip(rows, queries, strict=True):
+        if row["id"] != query["id"]:
+            raise ValueError("query and candidate receipts disagree")
+        keys = row.get("candidate_ids", [])
+        duplicates += len(keys) - len(set(keys))
+        query_vector = unit(query["a"])
+        required = filters(query)
+        previous = []
+        for key in keys:
+            candidate, fields, document = found[key]
+            if document not in eligible[query["id"]] or any(
+                fields.get(k) != v for k, v in required.items()
+            ):
+                out_of_scope += 1
+            score = math.fsum(
+                x * y for x, y in zip(query_vector, candidate, strict=True)
+            )
+            for earlier in previous:
+                if abs(earlier - score) > 1e-6:
+                    comparable += 1
+                    inverted += earlier < score
+            previous.append(score)
+    return dict(
+        comparable_pairs=comparable,
+        inverted_pairs=inverted,
+        duplicate_hits=duplicates,
+        out_of_scope=out_of_scope,
+        tolerance=1e-6,
     )
 
 
@@ -361,6 +422,13 @@ def run(args):
             and row.get("latency", 0) * 1000 > args.max_read_ms
             for row in baseline + loaded
         )
+        oracle = (
+            check_cosine_order(
+                chunk_rows(args.corpus / "a"), queries, baseline, eligible
+            )
+            if args.pdf_dense
+            else None
+        )
         qualified = (
             args.pdf_dense
             and write_error is None
@@ -369,6 +437,10 @@ def run(args):
             and overlapped == len(queries)
             and slow_reads == 0
             and matching_dense_reads(baseline, loaded)
+            and oracle["comparable_pairs"] > 0
+            and not any(
+                oracle[k] for k in ("inverted_pairs", "duplicate_hits", "out_of_scope")
+            )
         )
         publish(
             args.out / "summary.json",
@@ -381,6 +453,7 @@ def run(args):
                 pdf_dense=args.pdf_dense,
                 traffic_protocol=TRAFFIC_PROTOCOL if args.pdf_dense else "sleep",
                 qualified=qualified if args.pdf_dense else None,
+                cosine_order=oracle,
                 max_read_budget_ms=args.max_read_ms,
                 over_budget=slow_reads if args.max_read_ms is not None else None,
                 baseline=summarize(baseline, args.native_hybrid or args.pdf_dense),

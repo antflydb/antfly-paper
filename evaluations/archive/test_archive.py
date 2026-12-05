@@ -461,6 +461,45 @@ class ArchiveTests(unittest.TestCase):
             send.assert_called_once()
             sleep.assert_not_called()
 
+    def test_frozen_cosine_oracle_detects_inversions_duplicates_and_wrong_tenant(self):
+        from hashlib import sha256
+
+        from latency_backfill import check_cosine_order
+
+        def key(tenant, label):
+            return sha256((tenant + "\0" + label).encode()).hexdigest()
+
+        rows = [
+            dict(id=i, a=v, views={"audit": {"review_band": "a"}}, page="d#page=1")
+            for i, v in (("one", [1, 0]), ("two", [0, 2]))
+        ]
+        q = dict(
+            id="q",
+            tenant="audit",
+            filter={"field": "review_band", "equals": "a"},
+            a=[2, 0],
+        )
+
+        def check(keys):
+            return check_cosine_order(
+                rows, [q], [dict(id="q", candidate_ids=keys)], {"q": {"d"}}
+            )
+
+        first, second = [key("audit", i) for i in ("one", "two")]
+        self.assertEqual(check([first, second])["inverted_pairs"], 0)
+        result = check([second, key("public", "one"), first, first])
+        self.assertEqual(
+            (
+                result["comparable_pairs"],
+                result["inverted_pairs"],
+                result["duplicate_hits"],
+                result["out_of_scope"],
+            ),
+            (3, 3, 1, 1),
+        )
+        with self.assertRaisesRegex(ValueError, "unresolved"):
+            check(["unknown"])
+
     def test_pdf_dense_qualification_requires_every_query_and_ordered_candidate(self):
         from latency_backfill import matching_dense_reads
 
