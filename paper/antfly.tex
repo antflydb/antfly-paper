@@ -542,9 +542,7 @@ against LanceDB ($[-0.97,+3.82]$).
 A shared BGE worker re-embedded 251,707 distinct chunks per engine,
 producing 616,832 searchable B rows. The client issued lexical and dense
 requests in sequence and fused the results to give every engine the same
-candidate budgets and fusion rule. This clock includes both calls and their
-dispatch delay. Appendix~\ref{app:hybrid-latency} times a single native
-Antfly hybrid request.
+candidate budgets and fusion rule. The client clock includes both calls and their dispatch delay.
 
 \begin{table}[t]
   \caption{Encoder replacement with fresh inference. Time to B readiness
@@ -575,11 +573,8 @@ A indexes, and retained all 408 variants for traffic and scoring.
 Before replacement, lexical request p95 was 297\,ms for Antfly and
 34\,ms for OpenSearch. Antfly ran natively with a row policy and Basic
 authentication. OpenSearch ran in a six-vCPU, 12-GiB Linux VM with an
-application filter. On a separate 4,096-row protected table, switching
-Antfly from Basic to an API key reduced lexical p95 from 49.79 to
-1.28\,ms. On one long OfficeQA question with
-an API key, a subsequent scoring change reduced median scoring time from
-303 to 37\,ms with identical ranked results~\cite{antfly-paper-repo}.
+application filter. The artifact reports the credential controls and native
+search profiles for these deployments~\cite{antfly-paper-repo}.
 
 \paragraph{Changing the document representation.} On the shared-input
 PDF fixture, all five adapters retrieved the cited page from both image
@@ -618,19 +613,20 @@ on the same Mac with scoped API keys.
     \toprule
     Engine (scheduler) & B ready (h) & p95 (ms) & p99 (ms) & Drops \\
     \midrule
-    Antfly (v2)     & 1.42  & 190   & 196    & 0 \\
-    PostgreSQL (v2) & 55.19 & 4,895 & 10,885 & 27,748 \\
     Antfly (v3)     & 2.52  & 389   & 1,017  & 84 \\
+    PostgreSQL (v2) & 55.19 & 4,895 & 10,885 & 27,748 \\
     \bottomrule
   \end{tabular}
 \end{table}
 
-The two v2 runs scheduled 10,196 and 397,366 arrivals over their respective
-builds. Antfly v2 missed one final slot. Antfly v3 accounted for all 18,140
-arrivals. Every dispatched read returned eligible pages. After cutover,
-both engines returned zero ineligible pages across 408 scoped queries per
-channel. On the 90 original questions, passage hybrid recall was 17.20\%
-and 18.99\% in the two Antfly runs and 11.71\% for PostgreSQL, whose
+The client accounted for all 18,140 scheduled Antfly arrivals and all
+397,366 PostgreSQL arrivals over their respective builds. Every dispatched
+read returned eligible pages. On Antfly, median read latency was 73\,ms
+before replacement and 75\,ms during it. Dense search call p95 rose
+from 258 to 385\,ms on Antfly and from 52 to 4,779\,ms on PostgreSQL.
+After cutover, both engines returned zero ineligible pages across 408
+scoped queries per channel. On the 90 original questions, passage hybrid
+recall was 18.99\% for Antfly and 11.71\% for PostgreSQL, whose
 lexical-only recall was 0.14\% and dense-only recall was 11.78\%.
 End-to-end answer accuracy and independently
 adjudicated real-page graph accuracy remain unreported~\cite{antfly-paper-repo}.
@@ -700,19 +696,5 @@ next index builder, and the database should own its contract.
     \bottomrule
   \end{tabularx}
 \end{table}
-
-\section{Native hybrid read latency}
-\label{app:hybrid-latency}
-Physical LSM maintenance could invalidate a parallel hybrid query and
-force a serial retry. Change \#1814 preserved the read revision during
-maintenance and scheduled compaction only when eligible. We compared the
-merge and its parent on the same M4 Max (36 GiB) using uninstrumented
-ReleaseFast builds and fresh copies of the 616,832-row snapshot. Each
-build served 408 scoped queries twice per phase in opposite build orders.
-Native hybrid HTTP p95 from dispatch through decoding fell from 120.84 to
-93.94\,ms serving alone (22.3\%) and from 101.74 to 83.76\,ms during
-22,528 writes to another table (17.7\%). All 3,264 reads completed with
-identical ranked IDs, scores and top pages. Write retries varied across
-trials~\cite{antfly-paper-repo}.
 
 \end{document}
