@@ -1,4 +1,4 @@
-"""Measure the same 408 hybrid OfficeQA queries before and during paced writes to B."""
+"""Replay 408 scoped OfficeQA queries before and during paced writes to B."""
 
 import argparse
 import hashlib
@@ -339,7 +339,15 @@ def run(args):
             )
             publish(args.out / "during.json", loaded)
             writes, retries, write_error = writer.result()
-        b_counts = wait_for_indexed_rows(b, len(writes) * 128, "paced B")
+        # A transport failure can leave the last commit outcome unknown. Waiting
+        # for an inferred exact count would hide the original failure receipt.
+        if write_error is None:
+            b_counts = wait_for_indexed_rows(b, len(writes) * 128, "paced B")
+        else:
+            try:
+                b_counts = b.indexed_counts()
+            except (RuntimeError, OSError, KeyError):
+                b_counts = None
         end_write = writes[-1][1] if writes else 0
         timings = [r["scheduled"] + r.get("latency", 0) for r in loaded]
         overlapped = sum(
