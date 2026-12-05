@@ -386,10 +386,36 @@ def run(args):
             pdf_dense=args.pdf_dense,
         )
         publish(args.out / "baseline.json", baseline)
+        admission = None
+        paced = batches
+        if args.pdf_dense:
+            before = time.monotonic()
+            print("waiting for first B acknowledgement", flush=True)
+            first, attempts, error = backfill(b, batches[:1], before, 1.2)
+            admission = {
+                "seconds": time.monotonic() - before,
+                "write_retries": attempts,
+                "acknowledged_rows": 128 if first else 0,
+                "error": error,
+            }
+            publish(args.out / "writer-admission.json", admission)
+            if error:
+                publish(
+                    args.out / "summary.json",
+                    {
+                        "binary_sha256": binary_sha,
+                        "qualified": False,
+                        "writer_admission": admission,
+                    },
+                )
+                raise RuntimeError(
+                    "writer admission failed before the concurrent trial"
+                )
+            paced = batches[1:]
         print("backfill", flush=True)
         start = time.monotonic() + 0.1
         with ThreadPoolExecutor(max_workers=1) as pool:
-            writer = pool.submit(backfill, b, batches, start, 1.2)
+            writer = pool.submit(backfill, b, paced, start, 1.2)
             loaded = traffic(
                 a,
                 queries,
@@ -400,10 +426,11 @@ def run(args):
             )
             publish(args.out / "during.json", loaded)
             writes, retries, write_error = writer.result()
+        committed_batches = len(writes) + int(admission is not None)
         # A transport failure can leave the last commit outcome unknown. Waiting
         # for an inferred exact count would hide the original failure receipt.
         if write_error is None:
-            b_counts = wait_for_indexed_rows(b, len(writes) * 128, "paced B")
+            b_counts = wait_for_indexed_rows(b, committed_batches * 128, "paced B")
         else:
             try:
                 b_counts = b.indexed_counts()
@@ -416,7 +443,11 @@ def run(args):
         )
         publish(args.out / "write-times.json", writes)
         last_read = max(timings)
-        acks_during_reads = sum(ack <= last_read for _, ack in writes)
+        acks_by_quarter = [0] * 4
+        for _, ack in writes:
+            if ack <= last_read:
+                acks_by_quarter[min(3, int(4 * ack / last_read))] += 1
+        acks_during_reads = sum(acks_by_quarter)
         slow_reads = sum(
             args.max_read_ms is not None
             and row.get("latency", 0) * 1000 > args.max_read_ms
@@ -432,8 +463,8 @@ def run(args):
         qualified = (
             args.pdf_dense
             and write_error is None
-            and len(writes) == len(batches)
-            and acks_during_reads > 0
+            and committed_batches == len(batches)
+            and all(acks_by_quarter)
             and overlapped == len(queries)
             and slow_reads == 0
             and matching_dense_reads(baseline, loaded)
@@ -458,14 +489,17 @@ def run(args):
                 over_budget=slow_reads if args.max_read_ms is not None else None,
                 baseline=summarize(baseline, args.native_hybrid or args.pdf_dense),
                 during=summarize(loaded, args.native_hybrid or args.pdf_dense),
-                write_batches=len(writes),
+                write_batches=committed_batches,
+                writer_admission=admission,
                 offered_write_batches=len(batches),
-                write_retries=retries,
+                write_retries=retries
+                + (admission["write_retries"] if admission else 0),
                 write_error=write_error,
                 last_write_seconds=end_write,
                 last_read_seconds=last_read,
                 completed_before_last_write=overlapped,
                 write_acks_during_reads=acks_during_reads,
+                write_acks_by_read_window_quarter=acks_by_quarter,
                 latest_write_dispatch_lag_ms=round(
                     1000
                     * max(
