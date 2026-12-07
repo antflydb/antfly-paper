@@ -17,7 +17,6 @@ from engines import Pg
 from evidence import score_pages
 from native_documents import publish
 from psycopg import sql
-from psycopg.conninfo import make_conninfo
 from psycopg.types.json import Jsonb
 
 TENANTS = ("public", "archive", "audit")
@@ -102,21 +101,18 @@ class PartitionedPg(Pg):
                     sql.Identifier(role), sql.Literal(password)
                 )
             )
-            reader = psycopg.connect(
-                make_conninfo(db.info.dsn, user=role, password=password),
-                autocommit=True,
-            )
-            self.readers[tenant] = reader
-            for table in [
-                self.name,
-                *(self.read_table(t) for t in TENANTS if t != tenant),
-            ]:
-                try:
-                    reader.execute(f"SELECT 1 FROM {table} LIMIT 0")
-                except psycopg.errors.InsufficientPrivilege:
-                    continue
-                raise ValueError("reader can access parent or sibling")
-            reader.execute(f"SELECT 1 FROM {leaf} LIMIT 0")
+            pool = self.open_reader_pool(tenant, role, password)
+            with pool.connection() as reader:
+                for table in [
+                    self.name,
+                    *(self.read_table(t) for t in TENANTS if t != tenant),
+                ]:
+                    try:
+                        reader.execute(f"SELECT 1 FROM {table} LIMIT 0")
+                    except psycopg.errors.InsufficientPrivilege:
+                        continue
+                    raise ValueError("reader can access parent or sibling")
+                reader.execute(f"SELECT 1 FROM {leaf} LIMIT 0")
 
 
 def run(args):
@@ -159,7 +155,7 @@ def run(args):
     if marker.exists() and json.loads(marker.read_text()) != spec:
         raise ValueError("output belongs to another experiment")
     publish(marker, spec)
-    pg = PartitionedPg(args.endpoint, name)
+    pg = PartitionedPg(args.endpoint, name, reader_pool_size=1)
     try:
         pg.prepare_partitions(args, manifest, identity)
         queries = json.loads(query_file.read_text())
@@ -222,9 +218,7 @@ def run(args):
             },
         )
     finally:
-        for reader in pg.readers.values():
-            reader.close()
-        pg.writer.close()
+        pg.close()
 
 
 if __name__ == "__main__":

@@ -8,12 +8,12 @@ import time
 import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 
 from arrival_schedule import TRAFFIC_PROTOCOL, arrival_window
 from corpus import MIGRATION_EMBEDDER, archive_embed, chunk_rows
-from engines import Antfly, Lance, OpenSearch, Pg, Vespa
+from engines import MAX_INFLIGHT_READS, Antfly, Lance, OpenSearch, Pg, Vespa
 from evidence import fuse, is_pdf_migration, score_pages
 from native_documents import publish
 
@@ -28,12 +28,19 @@ def observations(
     eligible=None,
     channel_times=None,
     require_hits=False,
+    pg_timings=None,
 ):
     channels = ("lexical", "dense") if mode == "hybrid" else (mode,)
     pages, ranks = {}, []
     for channel in channels:
         started = time.monotonic()
-        hits = engine.search(query, query[gen], channel, depth)
+        if pg_timings is None:
+            hits = engine.search(query, query[gen], channel, depth)
+        else:
+            pg_timings[channel] = {}
+            hits = engine.search(
+                query, query[gen], channel, depth, timings=pg_timings[channel]
+            )
         if channel_times is not None:
             channel_times[channel] = time.monotonic() - started
         if require_hits and not hits:
@@ -78,8 +85,19 @@ def scheduled_reads(
             channel_seconds=stages,
         )
         try:
+            pg_timings = None
+            if isinstance(engine, Pg):
+                pg_timings = row["postgres_seconds"] = {}
             row["hits"] = observations(
-                engine, q, "a", mode, args.depth, args.k, eligible[q["id"]], stages
+                engine,
+                q,
+                "a",
+                mode,
+                args.depth,
+                args.k,
+                eligible[q["id"]],
+                stages,
+                pg_timings=pg_timings,
             )
             row["cited_page_returned"] = bool(
                 set(row["hits"]).intersection(gold[q["id"]]["pages"])
@@ -102,7 +120,7 @@ def scheduled_reads(
         if journal is not None:
             journal.write(json.dumps(row) + "\n")
 
-    with ThreadPoolExecutor(max_workers=8) as workers:
+    with ThreadPoolExecutor(max_workers=MAX_INFLIGHT_READS) as workers:
         i = 0
         while limit is None or i < limit:
             if not window.wait_for_slot(i, start + i / args.qps):
@@ -111,7 +129,7 @@ def scheduled_reads(
                 if job.done():
                     record(job.result())
                     pending.remove(job)
-            if len(pending) < 8:
+            if len(pending) < MAX_INFLIGHT_READS:
                 pending.append(workers.submit(serve, i))
             else:
                 record(
@@ -174,11 +192,16 @@ def load(
 
     def write_batch(rows):
         start = time.monotonic()
-        if batch_log is None:
-            engine.insert(rows)
-        else:
+        if batch_log is not None or (
+            metrics is not None and isinstance(engine, Antfly)
+        ):
             timings = {"rows": len(rows), "first_row": count}
             engine.insert(rows, timings=timings)
+            if metrics is not None and isinstance(engine, Antfly):
+                for key in ("write_retries", "retry_sleep_seconds"):
+                    metrics[key] = metrics.get(key, 0) + timings.get(key, 0)
+        else:
+            engine.insert(rows)
         elapsed = time.monotonic() - start
         if batch_log is not None:
             timings["write_call_seconds"] = elapsed
@@ -385,6 +408,11 @@ def main():
         p.error("access mode is incompatible with the selected engine")
     if not 0 < args.k <= args.depth or not math.isfinite(args.qps) or args.qps <= 0:
         p.error("require positive qps and 0 < k <= depth")
+    with ExitStack() as resources:
+        return run(args, resources, p)
+
+
+def run(args, resources, parser):
     manifest = json.loads((args.corpus / "manifest.json").read_text())
     if "acquisition_sha256" in manifest:
         provenance = json.loads((args.workload / "provenance.json").read_text())
@@ -405,7 +433,7 @@ def main():
         or args.postgres_lexical_control
         or args.b_batch_size
     ):
-        p.error(
+        parser.error(
             "the representation comparison uses two frozen inputs and a dense-only A"
         )
     a_inputs = args.corpus / "a" if pdf_migration else args.corpus
@@ -429,10 +457,11 @@ def main():
             return OpenSearch(args.endpoint, prefix + g, policy=args.access == "dls")
         if args.engine == "vespa":
             return Vespa(args.endpoint, prefix + g, schemas)
-        return {
-            "lance": Lance,
-            "postgres": Pg,
-        }[args.engine](args.endpoint, prefix + g)
+        if args.engine == "postgres":
+            engine = Pg(args.endpoint, prefix + g)
+            resources.callback(engine.close)
+            return engine
+        return Lance(args.endpoint, prefix + g)
 
     a, b = build("a"), build("b")
     a_started = time.monotonic()
@@ -665,7 +694,7 @@ def main():
         else "adapter default",
         "baseline_traffic": baseline,
         "traffic_protocol": TRAFFIC_PROTOCOL,
-        "traffic_concurrency": 8,
+        "traffic_concurrency": MAX_INFLIGHT_READS,
         "traffic": observed,
         "acknowledged_rows_over_time": progress,
         "model_metrics": model_metrics,
@@ -678,6 +707,8 @@ def main():
         )
         + "; controller selects generation",
     }
+    if isinstance(a, Pg):
+        receipt["postgres_reader_sessions_per_tenant"] = a.reader_pool_size
     if args.b_batch_size:
         receipt["b_batch_size"] = args.b_batch_size
         receipt["after_last_ack_seconds"] = elapsed - writes

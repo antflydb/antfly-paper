@@ -37,7 +37,30 @@
         "empty": 0,
         "ineligible": 0,
         "missing_slots": [],
-        "client_capacity_drops": 0
+        "client_capacity_drops": 0,
+        "completed_read_stage_ms": {
+          "total": {
+            "p50": 206.667,
+            "p95": 336.479,
+            "p99": 529.032
+          },
+          "dispatch_delay": {
+            "p50": 145.017,
+            "p95": 149.778,
+            "p99": 150.229
+          },
+          "dense_call": {
+            "p50": 65.29,
+            "p95": 201.573,
+            "p99": 384.798
+          },
+          "other_after_dispatch": {
+            "p50": 0.236,
+            "p95": 0.402,
+            "p99": 0.599
+          }
+        },
+        "slowest_five_percent_dense_call_time_fraction": 0.67932
       },
       "migration": {
         "scheduled": 10196,
@@ -49,7 +72,34 @@
         "missing_slots": [
           10195
         ],
-        "client_capacity_drops": 0
+        "client_capacity_drops": 0,
+        "completed_arrival_to_completion_seconds": {
+          "p95": 0.19023991702124476,
+          "p99": 0.1963533340021968
+        },
+        "completed_read_stage_ms": {
+          "total": {
+            "p50": 152.875,
+            "p95": 190.24,
+            "p99": 196.353
+          },
+          "dispatch_delay": {
+            "p50": 134.455,
+            "p95": 150.062,
+            "p99": 166.049
+          },
+          "dense_call": {
+            "p50": 14.706,
+            "p95": 45.168,
+            "p99": 50.999
+          },
+          "other_after_dispatch": {
+            "p50": 0.104,
+            "p95": 0.219,
+            "p99": 0.251
+          }
+        },
+        "slowest_five_percent_dense_call_time_fraction": 0.25679
       },
       "seconds_from_last_due_slot_to_readiness": 0.034922124817967415,
       "scoped_rankings": {
@@ -99,7 +149,9 @@
           "ineligible": 0,
           "recall": 0.17204696628716237
         }
-      }
+      },
+      "b_writes_complete_seconds": 4957.962522541871,
+      "b_ready_seconds": 5097.534922124818
     },
     "postgres": {
       "terminal": true,
@@ -127,7 +179,30 @@
         "empty": 0,
         "ineligible": 0,
         "missing_slots": [],
-        "client_capacity_drops": 0
+        "client_capacity_drops": 0,
+        "completed_read_stage_ms": {
+          "total": {
+            "p50": 91.426,
+            "p95": 114.627,
+            "p99": 127.27
+          },
+          "dispatch_delay": {
+            "p50": 62.149,
+            "p95": 74.096,
+            "p99": 75.082
+          },
+          "dense_call": {
+            "p50": 29.611,
+            "p95": 52.283,
+            "p99": 65.546
+          },
+          "other_after_dispatch": {
+            "p50": 0.275,
+            "p95": 0.384,
+            "p99": 0.464
+          }
+        },
+        "slowest_five_percent_dense_call_time_fraction": 0.45885
       },
       "migration": {
         "scheduled": 397366,
@@ -137,7 +212,34 @@
         "empty": 0,
         "ineligible": 0,
         "missing_slots": [],
-        "client_capacity_drops": 27748
+        "client_capacity_drops": 27748,
+        "completed_arrival_to_completion_seconds": {
+          "p95": 4.894744249992073,
+          "p99": 10.885461042169482
+        },
+        "completed_read_stage_ms": {
+          "total": {
+            "p50": 226.667,
+            "p95": 4894.744,
+            "p99": 10885.461
+          },
+          "dispatch_delay": {
+            "p50": 120.236,
+            "p95": 148.831,
+            "p99": 150.025
+          },
+          "dense_call": {
+            "p50": 120.592,
+            "p95": 4779.274,
+            "p99": 10765.497
+          },
+          "other_after_dispatch": {
+            "p50": 0.107,
+            "p95": 0.169,
+            "p99": 0.304
+          }
+        },
+        "slowest_five_percent_dense_call_time_fraction": 0.98697
       },
       "seconds_from_last_due_slot_to_readiness": 0.1711316250730306,
       "scoped_rankings": {
@@ -187,7 +289,9 @@
           "ineligible": 0,
           "recall": 0.11706227777306209
         }
-      }
+      },
+      "b_writes_complete_seconds": 198386.24071408412,
+      "b_ready_seconds": 198682.67113162507
     },
     "antfly_v3": {
       "terminal": true,
@@ -215,7 +319,30 @@
         "empty": 0,
         "ineligible": 0,
         "missing_slots": [],
-        "client_capacity_drops": 0
+        "client_capacity_drops": 0,
+        "completed_read_stage_ms": {
+          "total": {
+            "p50": 72.54,
+            "p95": 259.096,
+            "p99": 406.62
+          },
+          "dispatch_delay": {
+            "p50": 0.585,
+            "p95": 1.719,
+            "p99": 2.708
+          },
+          "dense_call": {
+            "p50": 71.83,
+            "p95": 257.51,
+            "p99": 404.348
+          },
+          "other_after_dispatch": {
+            "p50": 0.214,
+            "p95": 0.544,
+            "p99": 0.674
+          }
+        },
+        "slowest_five_percent_dense_call_time_fraction": 0.99638
       },
       "migration": {
         "scheduled": 18140,
@@ -225,7 +352,34 @@
         "empty": 0,
         "ineligible": 0,
         "missing_slots": [],
-        "client_capacity_drops": 84
+        "client_capacity_drops": 84,
+        "completed_arrival_to_completion_seconds": {
+          "p95": 0.3891222500242293,
+          "p99": 1.0170430419966578
+        },
+        "completed_read_stage_ms": {
+          "total": {
+            "p50": 75.49,
+            "p95": 389.122,
+            "p99": 1017.043
+          },
+          "dispatch_delay": {
+            "p50": 0.444,
+            "p95": 17.506,
+            "p99": 29.6
+          },
+          "dense_call": {
+            "p50": 73.587,
+            "p95": 385.13,
+            "p99": 1014.913
+          },
+          "other_after_dispatch": {
+            "p50": 0.15,
+            "p95": 0.52,
+            "p99": 0.848
+          }
+        },
+        "slowest_five_percent_dense_call_time_fraction": 0.99675
       },
       "seconds_from_last_due_slot_to_readiness": 0.4723030000459403,
       "scoped_rankings": {
@@ -275,7 +429,9 @@
           "ineligible": 0,
           "recall": 0.18988021782139428
         }
-      }
+      },
+      "b_writes_complete_seconds": 8989.559794791974,
+      "b_ready_seconds": 9069.972303000046
     }
   }
 }
