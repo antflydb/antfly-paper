@@ -145,3 +145,16 @@ A diagnostic build timed storage-owner acquisition separately from search. Befor
 A second instrumented control counted admission attempts. Its slowest baseline request took 1,120 ms over HTTP, including 1,107 ms acquiring the already-warm owner. Of 330 attempts, 328 encountered a pending owner transition and 327 observed another shard opening. Catalog lookup took 0.01 ms. That request exceeded the one-second gate. During writes, the slowest HTTP request took 246 ms, and all 408 reads and 176 write batches completed. One 225 ms acquisition during writes observed no other shard opening. The before-write and during-write tails therefore warrant separate measurements.
 
 A regression pauses recovery on one shard while an inspection holds an exclusive lease on a warm shard. It checks that the warm query is excluded during configuration, then verifies that the inspection can publish its flags, downgrade, and let the query execute before recovery resumes. All four related owner-admission tests passed. [Antfly PR #2003](https://github.com/antflydb/antfly/pull/2003)
+
+#### Repeated qualification after WAL sharing and owner admission changes
+
+Each ReleaseFast trial restored the same snapshot and ran the same 408 tenant-scoped dense reads before and during passage writes. The WAL-only build used commit `cf1b220007` and the combined build used `6ff43e613d`. The table reports client-observed HTTP latency.
+
+| Build and repetition | Baseline max (ms) | During writes p95 / p99 / max (ms) | Reads over 1 s | Qualified |
+| --- | ---: | ---: | ---: | --- |
+| WAL only, 1 | 912 | 58 / 182 / 298 | 0 | Yes |
+| WAL only, 2 | 82 | 786 / 3,025 / 4,983 | 16 | No |
+| Combined, 1 | 153 | 74 / 175 / 260 | 0 | Yes |
+| Combined, 2 | 282 | 46 / 153 / 525 | 0 | Yes |
+
+All four trials indexed 22,528 passage rows with zero write retries. Both combined trials completed all 408 concurrent reads before the final write acknowledgement and preserved baseline rankings. Two repetitions establish repeatability on this workload but leave the long-run tail uncertain. On a separate restart of the previously stalled 21,760-row database, the combined build acknowledged the first missing 128-row batch in 149 ms. Both indexes reached 21,888 rows. [Aggregate receipts and binary digests](officeqa-wal-owner-followup.json)
