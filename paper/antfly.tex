@@ -592,40 +592,17 @@ server and publisher-text replay reader, the evaluated deployments use
 three services for Antfly and four for PostgreSQL, which adds an embedding
 service.
 
-On the full OfficeQA corpus, both systems served tenant-scoped reads on
-290,936 image rows while loading precomputed passage vectors. Both systems
-reached cutover with 3,901,463 searchable passage rows after an eligible
-passage probe succeeded. Table~\ref{tab:passage-replacement} gives
-the elapsed time from B creation through that probe. More than 97\% of
-each interval elapsed before the final write acknowledgement. The
-PostgreSQL adapter inserted batches into a shared row-secured table with
-an existing HNSW index in a four-vCPU, 8-GiB Linux VM. Antfly ran natively
-on the same Mac with scoped API keys. PostgreSQL readers shared one connection
-per tenant, so concurrent reads for that tenant could queue in the client
-adapter.
+We carried the Antfly and PostgreSQL pipelines from the correction and
+remote-PDF experiments through full-corpus passage replacement. The artifact
+also reports the earlier five-engine campaign, including LanceDB's completed
+replacement and post-cutover rankings~\cite{antfly-paper-repo}.
 
-\begin{table}[t]
-  \caption{Passage replacement with frozen vectors. B ready includes
-  ingestion and searchable publication. A latency measures scheduled
-  arrival to completion for successful dense reads at two arrivals/s.
-  Drops count arrivals at the eight-request client limit.}
-  \label{tab:passage-replacement}
-  \centering\small
-  \begin{tabular}{@{}lrrrr@{}}
-    \toprule
-    Engine (scheduler) & B ready (h) & p95 (ms) & p99 (ms) & Drops \\
-    \midrule
-    Antfly (v3)     & 2.52  & 389   & 1,017  & 84 \\
-    PostgreSQL (v2) & 55.19 & 4,895 & 10,885 & 27,748 \\
-    \bottomrule
-  \end{tabular}
-\end{table}
-
-The client accounted for all 18,140 scheduled Antfly arrivals and all
-397,366 PostgreSQL arrivals over their respective builds. Every dispatched
-read returned eligible pages. On Antfly, median read latency was 73\,ms
-before replacement and 75\,ms during it. Dense search call p95 rose
-from 258 to 385\,ms on Antfly and from 52 to 4,779\,ms on PostgreSQL.
+Both pipelines served tenant-scoped reads on 290,936 image rows while
+loading precomputed vectors into a replacement index. Both reached cutover
+with 3,901,463 searchable passage rows and a successful scoped passage
+probe. Every dispatched read returned eligible pages. The client dropped
+some scheduled arrivals in both runs when all eight request slots were
+occupied. The artifact reports timings and drops for each deployment.
 After cutover, both engines returned zero ineligible pages across 408
 scoped queries per channel. On the 90 original questions, passage hybrid
 recall was 18.99\% for Antfly and 11.71\% for PostgreSQL, whose
