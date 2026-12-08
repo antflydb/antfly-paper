@@ -4,18 +4,20 @@ The frozen corpus contains 1,435 PDFs and 118,524 physical pages. Each page has 
 
 On December 1, 2026, verification reproduced the frozen cohort fingerprint `a42e9bdaba4fcbdeb52950b0bc1868e9f9ef6ad4b1b6876929802ba341563105` and checked the SHA-256 of all 2,870 generation shards. Each database trial serves scoped readers on A while constructing B, probes B for an eligible result, switches the application reader, and scores page rankings. The native PDF fixture separately exercises database-managed extraction, chunking and index-alias cutover.
 
-## Prior full-scale attempts
+## Earlier five-engine campaign
+
+These attempts preceded the paired full-corpus evaluation of the two remote-PDF pipelines. Client-capacity drops count scheduled arrivals that were never dispatched. Request errors and eligibility refer to dispatched reads.
 
 | Subject | Retained evidence | Limit on interpretation |
 | --- | --- | --- |
 | Antfly v0.3.3, frozen | The HTTP client timed out querying the candidate before cutover. | No complete post-cutover rankings. |
-| Antfly v0.3.8-rc.3, frozen | The load generator dropped 13 of 408 baseline arrivals when all eight client slots were occupied. During replacement, all 12,570 scheduled arrivals were recorded without read errors or observed eligibility violations. The run produced post-cutover rankings. | The baseline failed the error-free serving criterion. |
+| Antfly v0.3.8-rc.3, frozen | The load generator dropped 13 of 408 baseline arrivals when all eight client slots were occupied. During replacement, all 12,570 scheduled arrivals were recorded without read errors or observed eligibility violations. The run produced post-cutover rankings. | Baseline coverage excludes the 13 dropped arrivals. |
 | PostgreSQL, shared-table RLS | Both generations were inserted. The post-cutover lexical replay was paused. | The retained attempt has no terminal receipt. The separate partition control encountered a PostgreSQL TOAST data-corruption error in its own database. |
-| LanceDB, frozen | Both generations and post-cutover rankings completed. The baseline recorded 408 reads without errors. During replacement, the load generator dropped 3 of 2,285 arrivals when all eight client slots were occupied. The scored rankings contained no ineligible results. | The replacement failed the error-free serving criterion. |
+| LanceDB, frozen | Both generations and post-cutover rankings completed. The baseline recorded 408 reads without errors. During replacement, the load generator dropped 3 of 2,285 arrivals when all eight client slots were occupied. The scored rankings contained no ineligible results. | Replacement coverage excludes the three dropped arrivals. |
 | OpenSearch, frozen | The HTTP client timed out querying the candidate before cutover. | No complete post-cutover rankings. |
 | Vespa, frozen | A document feed request returned HTTP 504 during loading of B. | No completed cutover or post-cutover rankings. |
 
-## Matched full-corpus run on Wolfspider
+## Paired full-corpus run on Wolfspider
 
 Both engines used the verified frozen inputs, readiness probe 284, two scheduled reads per second, retrieval depth 100 and scoring depth 20. Antfly used API-key readers and `sync_level=write` with a separate searchable-coverage check. PostgreSQL used tenant roles with row-level security. These database runs reused publisher text and cached embeddings. The native PDF fixture measures the configuration-driven pipeline separately.
 
@@ -158,3 +160,7 @@ Each ReleaseFast trial restored the same snapshot and ran the same 408 tenant-sc
 | Combined, 2 | 282 | 46 / 153 / 525 | 0 | Yes |
 
 All four trials indexed 22,528 passage rows with zero write retries. Both combined trials completed all 408 concurrent reads before the final write acknowledgement and preserved baseline rankings. Two repetitions establish repeatability on this workload but leave the long-run tail uncertain. On a separate restart of the previously stalled 21,760-row database, the combined build acknowledged the first missing 128-row batch in 149 ms. Both indexes reached 21,888 rows. [Aggregate receipts and binary digests](officeqa-wal-owner-followup.json)
+
+### Matched Linux rerun protocol
+
+The follow-up uses one isolated Linux ARM64 guest on Wolfspider with four vCPUs, 8 GiB RAM and encrypted T9-backed database storage. The client runs on the host against a loopback port forwarded to each database. Both engines use fresh database volumes and the same frozen source, passage and query vectors, eligible readiness probe 284, two scheduled reads/s and eight in-flight slots. PostgreSQL opens eight reader sessions per tenant. The two pairs run in reverse order (Antfly, PostgreSQL, PostgreSQL, Antfly). The driver records image digests, guest resources and input fingerprints before loading, and preserves terminal receipts including runs with missed arrivals. [Matched runner](../matched_passage_vm.py)
