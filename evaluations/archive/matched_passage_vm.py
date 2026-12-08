@@ -68,11 +68,18 @@ def run(args):
             ARCHIVE_ANTFLY_AUTH="admin:" + secret,
         )
         port = 8080 if engine == "antfly" else 5432
-        cmd = ["run", "-d", "-p", f"127.0.0.1::{port}"]
+        cmd = [
+            "run",
+            "-d",
+            "--ulimit",
+            "nofile=65536:65536",
+            "-p",
+            f"127.0.0.1::{port}",
+        ]
         if engine == "antfly":
             cmd += [
                 "--mount",
-                "type=volume,destination=/tmp/passage-db",
+                "type=volume,destination=/antflydb",
                 "-e",
                 "ANTFLY_BOOTSTRAP_ADMIN_PASSWORD",
                 images[engine],
@@ -86,7 +93,7 @@ def run(args):
                 "--health",
                 "false",
                 "--data-dir",
-                "/tmp/passage-db",
+                "/antflydb",
             ]
         else:
             cmd += ["--shm-size", "1g", "-e", "POSTGRES_PASSWORD", images[engine]]
