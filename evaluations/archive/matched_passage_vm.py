@@ -5,11 +5,13 @@ import hashlib
 import json
 import os
 import secrets
+import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
 
+from dataset import sha256_file
 from engines import call
 from native_documents import publish
 from qualify import PG
@@ -19,6 +21,42 @@ HERE = Path(__file__).resolve().parent
 
 def docker(*args, **kwargs):
     return subprocess.check_output(["docker", *args], text=True, **kwargs).strip()
+
+
+FINGERPRINT = "a42e9bdaba4fcbdeb52950b0bc1868e9f9ef6ad4b1b6876929802ba341563105"
+
+
+def verify_inputs(corpus, workload):
+    manifest = json.loads((corpus / "manifest.json").read_text())
+    receipts = sorted((corpus / "receipts").glob("*.json"))
+    fingerprint = hashlib.sha256()
+    for path in [corpus / "manifest.json", corpus / "queries.json", *receipts]:
+        fingerprint.update(bytes.fromhex(sha256_file(path)))
+    if fingerprint.hexdigest() != FINGERPRINT:
+        raise ValueError("unrecognized full OfficeQA corpus")
+    for name, expected in manifest["workload_sha256"].items():
+        if sha256_file(workload / name) != expected:
+            raise ValueError("workload changed")
+    for g in ("a", "b"):
+        root = corpus / g
+        if (root / "chunks.jsonl").exists() or {
+            p.stem for p in (root / "documents").glob("*.jsonl")
+        } != {p.stem for p in receipts}:
+            raise ValueError("unexpected generation inventory")
+        for receipt in receipts:
+            shard = root / "documents" / (receipt.stem + ".jsonl")
+            if sha256_file(shard) != json.loads(receipt.read_text())["sha256"][g]:
+                raise ValueError("vector shard changed")
+
+
+def check_cap(lines, device, rate):
+    matching = [
+        row.split()[1:]
+        for row in lines.splitlines()
+        if row.split() and row.split()[0] == device
+    ]
+    if len(matching) != 1 or f"riops={rate}" not in matching[0]:
+        raise RuntimeError("unverified database read cap")
 
 
 def run(args):
@@ -31,16 +69,37 @@ def run(args):
         raise ValueError("expected a four-vCPU, eight-GiB Linux guest")
     if docker("ps", "-q"):
         raise RuntimeError("benchmark guest already has running containers")
+    verify_inputs(args.corpus, args.workload)
+    if docker("ps", "-q"):
+        raise RuntimeError("guest became busy during verification")
+    order = (
+        (args.engine,) if args.engine else ("antfly", "postgres", "postgres", "antfly")
+    )
     images = {}
     for engine, image in (("antfly", args.antfly_image), ("postgres", PG)):
+        if engine not in order:
+            continue
         subprocess.run(["docker", "pull", image], check=True)
         info = json.loads(docker("image", "inspect", image))[0]
-        images[engine] = info["RepoDigests"][0]
-    order = ("antfly", "postgres", "postgres", "antfly")
+        digest = image.split("@")[-1] if "@" in image else None
+        candidates = [
+            item
+            for item in info["RepoDigests"]
+            if digest is None or item.endswith("@" + digest)
+        ]
+        if not candidates:
+            raise RuntimeError("pulled image differs from requested digest")
+        images[engine] = candidates[0]
+
     publish(
         args.out / "protocol.json",
         {
             "order": order,
+            "pilot": args.pilot,
+            "postgres_layout": args.pg_layout,
+            "read_iops": args.read_iops,
+            "device": args.device,
+            "prepared_sha256": FINGERPRINT,
             "images": images,
             "guest_cpus": guest["NCPU"],
             "guest_memory_bytes": guest["MemTotal"],
@@ -57,6 +116,8 @@ def run(args):
         },
     )
     for number, engine in enumerate(order, 1):
+        if docker("ps", "-q"):
+            raise RuntimeError("benchmark guest already has running containers")
         folder = args.out / f"{number}-{engine}"
         folder.mkdir()
         secret = secrets.token_urlsafe(32)
@@ -71,6 +132,10 @@ def run(args):
         cmd = [
             "run",
             "-d",
+            "--label",
+            "officeqa.matched=1",
+            "--device-read-iops",
+            f"{args.device}:{args.read_iops}",
             "--ulimit",
             "nofile=65536:65536",
             "-p",
@@ -96,10 +161,58 @@ def run(args):
                 "/antflydb",
             ]
         else:
-            cmd += ["--shm-size", "1g", "-e", "POSTGRES_PASSWORD", images[engine]]
+            cmd += [
+                "--shm-size",
+                "2g",
+                "--mount",
+                "type=volume,destination=/var/lib/postgresql",
+                "-e",
+                "POSTGRES_PASSWORD",
+                images[engine],
+                "-c",
+                "shared_buffers=1GB",
+                "-c",
+                "maintenance_work_mem=1GB",
+            ]
         container = docker(*cmd, env=env)
         complete = False
         try:
+            mount = "/antflydb" if engine == "antfly" else "/var/lib/postgresql"
+            mounts = docker("exec", container, "cat", "/proc/self/mountinfo")
+            (device,) = [
+                line.split()[2]
+                for line in mounts.splitlines()
+                if line.split()[4] == mount
+            ]
+            cap = docker("exec", container, "cat", "/sys/fs/cgroup/io.max")
+            # A volume can live on vdb1 while the controller limits its parent vdb.
+            capped = device
+            if not any(line.startswith(device + " ") for line in cap.splitlines()):
+                if not docker(
+                    "exec", container, "cat", f"/sys/dev/block/{device}/partition"
+                ).isdigit():
+                    raise RuntimeError("expected a guest disk partition")
+                capped = docker(
+                    "exec", container, "cat", f"/sys/dev/block/{device}/../dev"
+                )
+            check_cap(cap, capped, args.read_iops)
+            publish(
+                folder / "device.json",
+                {"device": device, "capped_device": capped, "cap": cap},
+            )
+            free = (
+                int(
+                    docker("exec", container, "df", "-Pk", mount)
+                    .splitlines()[-1]
+                    .split()[3]
+                )
+                * 1024
+            )
+            host_free = shutil.disk_usage(Path.home()).free
+            publish(folder / "space.json", {"guest_free": free, "home_free": host_free})
+            # Reserve space for the new generation and the VM's free-space floor.
+            if min(free, host_free) < (24 if args.pilot else 64) * 2**30:
+                raise RuntimeError("insufficient headroom on VM or host")
             host = docker("port", container, f"{port}/tcp").splitlines()[0]
             url = (
                 "http://" + host
@@ -141,19 +254,33 @@ def run(args):
                 args.workload,
                 "--out",
                 folder / "rankings",
+                "--restart-container",
+                container,
                 "--readiness-probe-ordinal",
                 "284",
             ]
             if engine == "antfly":
                 client += ["--access", "api_key"]
+            else:
+                client += ["--pg-layout", args.pg_layout]
+            if args.pilot:
+                client += ["--passage-pilot"]
             with (folder / "client.log").open("wb") as log:
                 code = subprocess.run(
                     client, env=env, stdout=log, stderr=subprocess.STDOUT
                 ).returncode
-            complete = (folder / "rankings/result.json").is_file()
-            publish(folder / "exit.json", {"code": code, "terminal_receipt": complete})
+            receipt = (
+                folder / "rankings" / ("pilot.json" if args.pilot else "result.json")
+            )
+            complete = code == 0 and receipt.is_file()
+            publish(
+                folder / "exit.json",
+                {"code": code, "terminal_receipt": receipt.is_file()},
+            )
             if not complete:
-                raise RuntimeError(f"{engine} produced no terminal receipt")
+                raise RuntimeError(
+                    f"{engine} failed qualification, inspect private receipts"
+                )
         finally:
             with (folder / "server.log").open("wb") as log:
                 subprocess.run(
@@ -172,8 +299,19 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("corpus", "workload", "out"):
         parser.add_argument("--" + arg, type=Path, required=True)
-    parser.add_argument("--antfly-image", required=True)
+    parser.add_argument("--antfly-image")
+    parser.add_argument("--engine", choices=("postgres", "antfly"))
+    parser.add_argument("--pilot", action="store_true")
+    parser.add_argument(
+        "--pg-layout", choices=("shared", "partitioned"), default="partitioned"
+    )
+    parser.add_argument("--device", default="/dev/vdb")
+    parser.add_argument("--read-iops", type=int, default=6000)
     args = parser.parse_args()
+    if args.engine != "postgres" and not args.antfly_image:
+        parser.error("Antfly requires a released image")
+    if args.pilot and not args.engine:
+        parser.error("specify one pilot engine")
     os.umask(0o077)
     args.out.mkdir(parents=True, exist_ok=False)
     run(args)

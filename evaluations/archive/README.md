@@ -331,3 +331,37 @@ python "$EVAL/original_recall.py" --data "$OFFICEQA" --result "$PRIVATE/partitio
 ```
 
 The earlier full-corpus shared-table RLS attempt inserted 290,936 image rows and 3,901,463 passage rows. Its post-cutover lexical replay was deferred. A tenant-role plan selected a parallel sequential scan for a representative query. The owner plan with an explicit tenant predicate used GIN. The RLS attempt has no complete post-cutover latency or quality result. The partition control measures a separate physical design and access policy.
+
+## Matched OfficeQA release qualification
+
+Use the locked PostgreSQL client versions in `../retrieval/requirements.lock` and a dedicated, idle Docker VM. Run the host client from this directory. Keep input data, raw receipts and logs on the approved private host. Use fresh output directories. The passage runner checks the pinned full-corpus fingerprint and hashes every input shard. The backing disk defaults to `/dev/vdb`. Set `--device` when the guest uses another disk.
+
+```sh
+for layout in shared partitioned; do
+  python3 matched_passage_vm.py --corpus "$PDF_VECTORS" --workload "$WORKLOAD" \
+    --engine postgres --pg-layout "$layout" --pilot --out "$OUT/pilot-$layout"
+  python3 matched_passage_report.py "$OUT/pilot-$layout"
+done
+python3 matched_passage_vm.py --corpus "$PDF_VECTORS" --workload "$WORKLOAD" \
+  --engine antfly --antfly-image "$RELEASE_DIGEST" --pilot --out "$OUT/pilot-antfly"
+python3 matched_passage_report.py "$OUT/pilot-antfly"
+```
+
+Before full runs, freeze the PostgreSQL layout, verify the release digest and inspect the pilots for skipped reads, empty results, scope failures and restart failures. Compare both elapsed time through searchable coverage and read latency. Each fresh build includes creation, all committed batches, indexing, and a successful scoped probe. PostgreSQL builds its search indexes after COPY while Antfly indexes asynchronously. Time to last acknowledgement alone omits this difference.
+
+```sh
+python3 matched_passage_vm.py --corpus "$PDF_VECTORS" --workload "$WORKLOAD" \
+  --pg-layout "$LAYOUT" --antfly-image "$RELEASE_DIGEST" --out "$OUT/full"
+python3 matched_passage_report.py "$OUT/full"
+```
+
+The separate publisher-text refresh uses the original five-engine cohort, with no model calls. Use a Docker host with the repository, inputs and output mounted into the guest. The PostgreSQL adapter uses disjunctive English lexemes. Antfly uses scoped API keys. The scorer rejects mixed historical and refreshed cohorts.
+
+```sh
+python3 qualify.py --corpus "$PUBLISHER_VECTORS" --workload "$WORKLOAD" \
+  --retrieval-only --antfly-image "$RELEASE_DIGEST" --out "$OUT/retrieval"
+python3 compare_receipts.py --workload "$WORKLOAD" \
+  --run antfly "$OUT/retrieval/antfly" --run postgres "$OUT/retrieval/postgres" \
+  --run opensearch "$OUT/retrieval/opensearch" --run vespa "$OUT/retrieval/vespa" \
+  --run lance "$OUT/retrieval/lance"
+```

@@ -185,6 +185,7 @@ def load(
     live_rows=None,
     batch_size=None,
     batch_log=None,
+    row_limit=None,
 ):
     batch = []
     count = 0
@@ -233,11 +234,13 @@ def load(
                     },
                 )
             )
-            if len(batch) == batch_size:
+            if len(batch) == batch_size or count + len(batch) == row_limit:
                 write_batch(batch)
                 count += len(batch)
                 if progress:
                     progress(count)
+                if count == row_limit:
+                    return count
                 batch = []
     if batch:
         write_batch(batch)
@@ -382,6 +385,17 @@ def main():
         help="replay A with disjunctive English lexemes after timing",
     )
     p.add_argument("--b-batch-size", type=int, choices=(128, 512, 2048))
+    p.add_argument("--pg-layout", choices=("shared", "partitioned"))
+    p.add_argument("--pg-any-lexeme", action="store_true")
+    p.add_argument("--passage-pilot", action="store_true")
+    p.add_argument(
+        "--retrieval-only",
+        action="store_true",
+        help="score evolved publisher-text A without timing a migration",
+    )
+    p.add_argument(
+        "--restart-container", help="ID of a disposable matched Docker subject"
+    )
     p.add_argument("--profile-latency", action="store_true")
     p.add_argument("--application-reader")
     p.add_argument("--pdf-models")
@@ -436,10 +450,37 @@ def run(args, resources, parser):
         parser.error(
             "the representation comparison uses two frozen inputs and a dense-only A"
         )
+    if args.retrieval_only and (
+        pdf_migration
+        or args.original_only
+        or args.migration_models
+        or args.pdf_models
+        or args.postgres_lexical_control
+        or args.b_batch_size
+    ):
+        parser.error(
+            "retrieval refresh requires frozen publisher text and no migration"
+        )
+    if args.restart_container and (
+        not pdf_migration or args.engine not in ("postgres", "antfly")
+    ):
+        parser.error("restart requires a matched passage subject")
+    if (args.pg_layout or args.pg_any_lexeme) and args.engine != "postgres":
+        parser.error("PostgreSQL controls require postgres")
+    if (args.pg_layout or args.passage_pilot) and (
+        not pdf_migration or args.pdf_models
+    ):
+        parser.error("pilot and bulk builds require frozen PDF vectors")
+    if args.passage_pilot and manifest["counts"]["b_rows"] <= 250000:
+        parser.error("pilot requires the full passage inventory")
     a_inputs = args.corpus / "a" if pdf_migration else args.corpus
     b_inputs = args.corpus / "b" if pdf_migration else args.corpus
     a_dim = len(next(chunk_rows(a_inputs))["a"])
-    b_dim = len(next(chunk_rows(b_inputs))["b"]) if not args.original_only else None
+    b_dim = (
+        len(next(chunk_rows(b_inputs))["b"])
+        if not (args.original_only or args.retrieval_only)
+        else None
+    )
     a_modes = ("dense",) if pdf_migration else ("lexical", "dense", "hybrid")
     traffic_mode = "dense" if pdf_migration else "hybrid"
     prefix = "archive" + uuid.uuid4().hex[:10]
@@ -458,12 +499,22 @@ def run(args, resources, parser):
         if args.engine == "vespa":
             return Vespa(args.endpoint, prefix + g, schemas)
         if args.engine == "postgres":
-            engine = Pg(args.endpoint, prefix + g)
+            if args.pg_layout:
+                from postgres_partition_serving import MigrationPg
+
+                engine = MigrationPg(
+                    args.endpoint,
+                    prefix + g,
+                    partitioned=args.pg_layout == "partitioned",
+                )
+            else:
+                engine = Pg(args.endpoint, prefix + g)
+                engine.match_any_lexeme = args.pg_any_lexeme
             resources.callback(engine.close)
             return engine
         return Lance(args.endpoint, prefix + g)
 
-    a, b = build("a"), build("b")
+    a, b = build("a"), None if args.retrieval_only else build("b")
     a_started = time.monotonic()
     if pdf_migration and isinstance(a, Antfly):
         a.create(a_dim, evolved=True)
@@ -471,7 +522,6 @@ def run(args, resources, parser):
         a.create(a_dim)
         if pdf_migration:
             a.evolve()
-    from pdf_pipeline import live_rows
 
     phase_costs = {"a": Counter(), "b": Counter()}
 
@@ -479,6 +529,8 @@ def run(args, resources, parser):
         if args.pdf_models:
             if not pdf_migration or not args.pdf_refs:
                 raise ValueError("live PDF migration requires pinned sources")
+            from pdf_pipeline import live_rows
+
             return live_rows(
                 g,
                 args.pdf_models,
@@ -508,7 +560,12 @@ def run(args, resources, parser):
 
     cached_pdf = pdf_migration and not args.pdf_models
     report_a = write_progress("a", manifest["counts"]["a_rows"]) if cached_pdf else None
-    report_b = write_progress("b", manifest["counts"]["b_rows"]) if cached_pdf else None
+    expected_b = (
+        (250000 if args.passage_pilot else manifest["counts"]["b_rows"])
+        if pdf_migration
+        else None
+    )
+    report_b = write_progress("b", expected_b) if cached_pdf else None
     count = load(
         a, a_inputs, "a", pdf_migration, live_rows=source("a"), progress=report_a
     )
@@ -535,7 +592,11 @@ def run(args, resources, parser):
             )
         )
         return
-    results = replay(a, "a", queries, args, "initial", gold, modes=a_modes)
+    results = (
+        {}
+        if args.retrieval_only
+        else replay(a, "a", queries, args, "initial", gold, modes=a_modes)
+    )
     if not pdf_migration:
         a.evolve()
         if (
@@ -546,9 +607,41 @@ def run(args, resources, parser):
             raise ValueError("schema evolution row count changed")
         if not isinstance(a, Lance):
             a.finish()
+    if args.retrieval_only:
+        wait_for_indexed_rows(a, count, "A")
     results.update(
         replay(a, "a", queries, args, "after-schema-change", gold, modes=a_modes)
     )
+    if args.retrieval_only:
+        from dataset import sha256_file
+
+        paths = [
+            args.corpus / "manifest.json",
+            args.corpus / "queries.json",
+            args.workload / "judgments.json",
+        ]
+        paths += (
+            [args.corpus / "chunks.jsonl"]
+            if (args.corpus / "chunks.jsonl").exists()
+            else sorted((args.corpus / "documents").glob("*.jsonl"))
+        )
+        digest = hashlib.sha256()
+        for path in paths:
+            digest.update(bytes.fromhex(sha256_file(path)))
+        publish(
+            args.out / "retrieval.json",
+            dict(
+                engine=args.engine,
+                access=args.access,
+                postgres_any_lexeme=args.pg_any_lexeme,
+                rows=count,
+                k=args.k,
+                depth=args.depth,
+                input_sha256=digest.hexdigest(),
+                results=results,
+            ),
+        )
+        return int(any(cell["quality"]["ineligible"] for cell in results.values()))
     results.update(replay(a, "a", queries, args, "original", gold, modes=a_modes))
     probes = [q for q in queries if q["phase"] == "after-schema-change"]
     if not 1 <= args.readiness_probe_ordinal <= len(probes):
@@ -587,6 +680,10 @@ def run(args, resources, parser):
                 journal=reads,
             )
 
+    if args.restart_container:
+        from passage_recovery import counters
+
+        before_schedule = counters(args.restart_container)
     with (
         arrival_window() as window,
         ThreadPoolExecutor(1) as pool,
@@ -636,8 +733,10 @@ def run(args, resources, parser):
                     batch_size=args.b_batch_size,
                     batch_log=batch_log,
                     progress=record_b,
+                    row_limit=expected_b if args.passage_pilot else None,
                 )
-            expected_b = manifest["counts"]["b_rows"] if pdf_migration else count
+            if not pdf_migration:
+                expected_b = count
             if completed != expected_b:
                 raise ValueError("B row acknowledgment count mismatch")
             writes = time.monotonic() - start
@@ -707,8 +806,22 @@ def run(args, resources, parser):
         )
         + "; controller selects generation",
     }
+    if args.restart_container:
+        receipt["resource_window"] = {
+            "before_baseline": before_schedule,
+            "after_cutover": counters(args.restart_container),
+        }
     if isinstance(a, Pg):
         receipt["postgres_reader_sessions_per_tenant"] = a.reader_pool_size
+    if args.engine == "postgres":
+        receipt.update(
+            postgres_layout=args.pg_layout or "online",
+            postgres_any_lexeme=b.match_any_lexeme,
+        )
+    if args.passage_pilot:
+        receipt.update(
+            pilot=True, scope="first 250000 B rows, exclude from corpus results"
+        )
     if args.b_batch_size:
         receipt["b_batch_size"] = args.b_batch_size
         receipt["after_last_ack_seconds"] = elapsed - writes
@@ -752,8 +865,13 @@ def run(args, resources, parser):
                 )
             },
         )
-    results.update(replay(b, "b", queries, args, "after-schema-change", gold))
-    if pdf_migration:
+    if args.passage_pilot:
+        # Exercise all channels and authorization without scoring a partial corpus.
+        for q in probes[:8]:
+            observations(b, q, "b", "hybrid", args.depth, args.k, eligible[q["id"]])
+    else:
+        results.update(replay(b, "b", queries, args, "after-schema-change", gold))
+    if pdf_migration and not args.passage_pilot:
         results.update(replay(b, "b", queries, args, "original", gold))
     if args.postgres_lexical_control:
         a.match_any_lexeme = True
@@ -769,13 +887,38 @@ def run(args, resources, parser):
         )
     if isinstance(b, Antfly):
         receipt["antfly_evolved_schema"] = b.schema(evolved=True)
-    (args.out / "result.json").write_text(json.dumps(receipt, indent=2))
+    if args.restart_container:
+        from passage_recovery import restart
+
+        def verify_probe():
+            return [
+                observations(
+                    db,
+                    probe,
+                    g,
+                    "dense",
+                    args.depth,
+                    args.k,
+                    eligible[probe["id"]],
+                    require_hits=True,
+                )
+                for db, g in ((a, "a"), (b, "b"))
+            ]
+
+        receipt["recovery"] = restart(
+            args.restart_container, (a, b), (count, completed), verify_probe
+        )
+    publish(args.out / ("pilot.json" if args.passage_pilot else "result.json"), receipt)
     if args.profile_latency:
         profile_latency_probes(args.out, results, queries, {"a": a, "b": b}, args.depth)
     missed = max(0, receipt["scheduled_arrivals"] - len(observed))
     return int(
         bool(
             missed
+            or (
+                args.restart_container
+                and not all(receipt["recovery"]["ordered_page_matches"])
+            )
             or any(r.get("error") or r.get("ineligible") for r in baseline + observed)
             or any(r.get("quality", {}).get("ineligible") for r in results.values())
         )

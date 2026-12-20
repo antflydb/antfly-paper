@@ -693,8 +693,6 @@ class Pg:
         self.writer.close()
 
     def create(self, dim):
-        from psycopg import sql
-
         self.writer.execute("CREATE EXTENSION IF NOT EXISTS vector")
         self.writer.execute(f"""CREATE TABLE {self.name}(id text PRIMARY KEY, tenant text NOT NULL, page text NOT NULL,
             body text NOT NULL, metadata jsonb NOT NULL, vec vector({int(dim)}) NOT NULL,
@@ -708,6 +706,11 @@ class Pg:
             self.writer.execute(
                 f"CREATE INDEX ON {self.name} (tenant,(metadata -> '{field}'))"
             )
+        self.create_readers()
+
+    def create_readers(self):
+        from psycopg import sql
+
         for tenant in ("archive", "audit", "public"):
             name, password = self.name + tenant, secrets.token_hex(24)
             role = sql.Identifier(name)

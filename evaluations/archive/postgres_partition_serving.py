@@ -11,7 +11,6 @@ import time
 from pathlib import Path
 
 import psycopg
-from compare import load, observations
 from dataset import sha256_file
 from engines import Pg
 from evidence import score_pages
@@ -22,12 +21,7 @@ from psycopg.types.json import Jsonb
 TENANTS = ("public", "archive", "audit")
 
 
-class PartitionedPg(Pg):
-    def read_table(self, tenant):
-        if tenant not in TENANTS:
-            raise ValueError("unknown tenant")
-        return f"{self.name}_{tenant}"
-
+class BulkPg(Pg):
     def insert(self, rows):
         with self.writer.cursor().copy(
             f"COPY {self.name} (id,tenant,page,body,vec,metadata) FROM STDIN"
@@ -49,7 +43,16 @@ class PartitionedPg(Pg):
                     )
                 )
 
+
+class PartitionedPg(BulkPg):
+    def read_table(self, tenant):
+        if tenant not in TENANTS:
+            raise ValueError("unknown tenant")
+        return f"{self.name}_{tenant}"
+
     def prepare_partitions(self, args, manifest, fingerprint):
+        from compare import load
+
         db = self.writer
         with db.transaction():
             # Bind persistent setup to this exact frozen corpus. A failed setup
@@ -115,7 +118,49 @@ class PartitionedPg(Pg):
                 reader.execute(f"SELECT 1 FROM {leaf} LIMIT 0")
 
 
+class MigrationPg(BulkPg):
+    """Load into a new generation, then build all search indexes before cutover."""
+
+    def __init__(self, url, name, *, partitioned):
+        super().__init__(url, name)
+        self.partitioned = partitioned
+        self.match_any_lexeme = True
+
+    def create(self, dim):
+        db = self.writer
+        db.execute("CREATE EXTENSION IF NOT EXISTS vector")
+        partition = " PARTITION BY LIST(tenant)" if self.partitioned else ""
+        db.execute(f"""CREATE TABLE {self.name}(
+            id text NOT NULL, tenant text NOT NULL, page text NOT NULL,
+            body text NOT NULL, metadata jsonb NOT NULL, vec vector({int(dim)}) NOT NULL,
+            lex tsvector GENERATED ALWAYS AS (to_tsvector('english',body)) STORED,
+            PRIMARY KEY(tenant,id)){partition}""")
+        if self.partitioned:
+            for tenant in TENANTS:
+                db.execute(
+                    f"CREATE TABLE {self.name}_{tenant} PARTITION OF {self.name} FOR VALUES IN ('{tenant}')"
+                )
+        # Only grant access through the parent so the same RLS policies apply
+        # and each role's constant tenant predicate can prune partitions.
+        db.execute(f"ALTER TABLE {self.name} ENABLE ROW LEVEL SECURITY")
+        self.create_readers()
+
+    def evolve(self):
+        # Both generations already carry the evolved metadata.
+        pass
+
+    def finish(self):
+        db = self.writer
+        db.execute(f"CREATE INDEX ON {self.name} USING gin(lex)")
+        db.execute(f"CREATE INDEX ON {self.name} USING hnsw(vec vector_cosine_ops)")
+        for field in ("collection_code", "review_band", "retention_years"):
+            db.execute(f"CREATE INDEX ON {self.name} (tenant,(metadata -> '{field}'))")
+        super().finish()
+
+
 def run(args):
+    from compare import observations
+
     manifest = json.loads((args.corpus / "manifest.json").read_text())
     provenance = json.loads((args.workload / "provenance.json").read_text())
     if (

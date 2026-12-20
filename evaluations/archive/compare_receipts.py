@@ -61,6 +61,7 @@ def audit(workload, paths, k):
     }
     scores = {}
     reference = None
+    cohort = None
     for engine, folder in paths:
         ranks = {
             c: read(folder / f"a-after-schema-change-{c}.json")
@@ -80,6 +81,24 @@ def audit(workload, paths, k):
             },
             "both_nonempty": len(coverage),
         }
+        refresh = folder / "retrieval.json"
+        if refresh.exists():
+            run = read(refresh)
+            if (
+                run["engine"] != engine
+                or run["k"] != k
+                or (folder / "result.json").exists()
+                or (engine == "postgres" and not run["postgres_any_lexeme"])
+                or (engine == "antfly" and run["access"] != "api_key")
+            ):
+                raise ValueError("unexpected retrieval configuration")
+            signature = (run["input_sha256"], run["rows"], run["depth"])
+            row["receipt_sha256"] = hashlib.sha256(refresh.read_bytes()).hexdigest()
+        else:
+            signature = ("historical",)
+        if cohort is not None and cohort != signature:
+            raise ValueError("cannot mix retrieval cohorts")
+        cohort = signature
         p = folder / "result.json"
         if p.exists():
             r = read(p)
