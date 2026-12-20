@@ -334,6 +334,18 @@ The earlier full-corpus shared-table RLS attempt inserted 290,936 image rows and
 
 ## Matched OfficeQA release qualification
 
+The publisher-text lifecycle and matched passage trials use the released Antfly
+v0.3.12 image (source tag commit `d1030ad86dcd8e123a0b47d0f272fe0e9487c4db`).
+Pin the multi-platform index below. The Linux ARM64 manifest is
+`sha256:488de110c04bb27683f8eee1c6333eb4f1e127b2450b30c471053633b5a22aeb`.
+The release pin applies to these new trials only. Historical receipts retain their
+original versions.
+
+```sh
+RELEASE_DIGEST='ghcr.io/antflydb/antfly@sha256:3085d2deeb4ddab5963bd74a86e53eb3aa24996e480e1b79410cb5b241161302'
+LAYOUT=partitioned
+```
+
 Use the locked PostgreSQL client versions in `../retrieval/requirements.lock` and a dedicated, idle Docker VM. Run the host client from this directory. Keep input data, raw receipts and logs on the approved private host. Use fresh output directories. The passage runner checks the pinned full-corpus fingerprint and hashes every input shard. The backing disk defaults to `/dev/vdb`. Set `--device` when the guest uses another disk.
 
 ```sh
