@@ -186,6 +186,7 @@ def load(
     batch_size=None,
     batch_log=None,
     row_limit=None,
+    write_samples=None,
 ):
     batch = []
     count = 0
@@ -204,6 +205,8 @@ def load(
         else:
             engine.insert(rows)
         elapsed = time.monotonic() - start
+        if write_samples is not None:
+            write_samples.append(elapsed)
         if batch_log is not None:
             timings["write_call_seconds"] = elapsed
             batch_log.write(json.dumps(timings) + "\n")
@@ -293,6 +296,8 @@ def replay(
             )
             times.append(time.monotonic() - start)
         label = f"{gen}-{phase}-{mode}{suffix}"
+        if getattr(args, "retrieval_only", False):
+            publish(args.out / (label + "-seconds.json"), times)
         (args.out / (label + ".json")).write_text(json.dumps(rankings))
         by_mode[label] = {
             "queries": len(times),
@@ -597,6 +602,7 @@ def run(args, resources, parser):
         if args.retrieval_only
         else replay(a, "a", queries, args, "initial", gold, modes=a_modes)
     )
+    evolved_started = time.monotonic()
     if not pdf_migration:
         a.evolve()
         if (
@@ -608,7 +614,9 @@ def run(args, resources, parser):
         if not isinstance(a, Lance):
             a.finish()
     if args.retrieval_only:
+        evolved_finished = time.monotonic()
         wait_for_indexed_rows(a, count, "A")
+        indexed = time.monotonic()
     results.update(
         replay(a, "a", queries, args, "after-schema-change", gold, modes=a_modes)
     )
@@ -638,6 +646,12 @@ def run(args, resources, parser):
                 k=args.k,
                 depth=args.depth,
                 input_sha256=digest.hexdigest(),
+                load_seconds=dict(
+                    initial_create_load_finish=a_build_seconds,
+                    schema_change_and_population=evolved_finished - evolved_started,
+                    indexed_count_wait=indexed - evolved_finished,
+                    total_to_indexed_count=indexed - a_started,
+                ),
                 results=results,
             ),
         )
@@ -699,6 +713,7 @@ def run(args, resources, parser):
             "write_call_seconds": 0.0,
         }
         progress = []
+        write_samples = [] if args.restart_container else None
 
         def record_b(count):
             point = [time.monotonic() - start, count]
@@ -732,6 +747,7 @@ def run(args, resources, parser):
                     replacement=manifest.get("embedding_b", MIGRATION_EMBEDDER),
                     batch_size=args.b_batch_size,
                     batch_log=batch_log,
+                    write_samples=write_samples,
                     progress=record_b,
                     row_limit=expected_b if args.passage_pilot else None,
                 )
@@ -807,6 +823,7 @@ def run(args, resources, parser):
         + "; controller selects generation",
     }
     if args.restart_container:
+        receipt["write_samples_seconds"] = write_samples
         receipt["resource_window"] = {
             "before_baseline": before_schedule,
             "after_cutover": counters(args.restart_container),

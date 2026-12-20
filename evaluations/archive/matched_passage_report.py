@@ -7,6 +7,7 @@ from pathlib import Path
 
 from arrival_schedule import TRAFFIC_PROTOCOL
 from matched_passage_vm import FINGERPRINT, check_cap
+from trial_storage import storage_metrics
 
 
 def summarize_reads(rows, expected):
@@ -54,6 +55,23 @@ def resource_metrics(window, device):
         "memory_peak_bytes"
     ]
     return result
+
+
+def write_latency(r):
+    if "write_samples_seconds" not in r:
+        return None
+    times = sorted(r["write_samples_seconds"])
+    if (
+        not times
+        or len(times) != r["model_metrics"]["write_batches"]
+        or not math.isclose(sum(times), r["model_metrics"]["write_call_seconds"])
+        or any(t < 0 or not math.isfinite(t) for t in times)
+    ):
+        raise ValueError("invalid write sample series")
+    return {
+        f"p{p}": 1000 * times[math.ceil(p * len(times) / 100) - 1]
+        for p in (50, 95, 99, 100)
+    }
 
 
 def summarize(root):
@@ -135,7 +153,15 @@ def summarize(root):
                 engine=engine,
                 layout=r.get("postgres_layout"),
                 image=p["images"][engine],
+                storage=storage_metrics(folder),
+                initial_ready_s=r["a_build_seconds"],
                 b_rows=n,
+                after_last_write_s=r["b_ready_seconds"]
+                - r["b_writes_complete_seconds"],
+                cutover_probe_s=r["cutover_seconds"],
+                write_call_ms=write_latency(r),
+                write_batches=r["model_metrics"]["write_batches"],
+                write_call_total_s=r["model_metrics"]["write_call_seconds"],
                 last_write_s=r["b_writes_complete_seconds"],
                 ready_s=r["b_ready_seconds"],
                 rows_per_s=n / r["b_ready_seconds"],

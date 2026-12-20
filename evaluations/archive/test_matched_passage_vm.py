@@ -7,6 +7,34 @@ from matched_passage_vm import check_cap
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_write_sample_coverage(self):
+        from matched_passage_report import write_latency
+
+        r = dict(
+            write_samples_seconds=[0.3, 0.1, 0.2],
+            model_metrics=dict(write_batches=3, write_call_seconds=0.6),
+        )
+        self.assertEqual(write_latency(r)["p50"], 200)
+        r["write_samples_seconds"].pop()
+        with self.assertRaises(ValueError):
+            write_latency(r)
+
+    def test_filesystem_high_water_mark(self):
+        from unittest.mock import Mock, patch
+
+        from trial_storage import monitor
+
+        stop = Mock()
+        stop.wait.side_effect = [False, False, True]
+        with patch(
+            "trial_storage.subprocess.check_output",
+            side_effect=[b"dev 100 10", b"dev 100 25", b"dev 100 15"],
+        ):
+            self.assertEqual(
+                monitor("cid", "/data", stop),
+                dict(sampled_peak_filesystem_growth_bytes=15 * 1024, sample_count=3),
+            )
+
     def test_resource_delta_uses_only_capped_device(self):
         from matched_passage_report import resource_metrics
 
@@ -121,7 +149,28 @@ class MigrationTest(unittest.TestCase):
             ):
                 self.assertEqual(compare.main(), 0)
             self.assertFalse((out / "result.json").exists())
-            self.assertEqual(audit(source, [("postgres", out)], 20)["variants"], 2)
+            report = audit(source, [("postgres", out)], 20)
+            self.assertEqual(report["variants"], 2)
+            subject = report["subjects"]["postgres"]
+            self.assertGreater(subject["load_seconds"]["total_to_indexed_count"], 0)
+            self.assertEqual(
+                subject["sequential_ms"]["dense"]["p95"],
+                subject["sequential_p95_ms"]["dense"],
+            )
+            self.assertIsNone(subject["storage"])
+            (out / "storage.json").write_text('{"after_queries_bytes":4096}')
+            self.assertEqual(
+                audit(source, [("postgres", out)], 20)["subjects"]["postgres"][
+                    "storage"
+                ]["after_queries_bytes"],
+                4096,
+            )
+            (out / "a-after-schema-change-dense-seconds.json").write_text("[]")
+            with self.assertRaises(ValueError):
+                audit(source, [("postgres", out)], 20)
+            for field in ("sequential_p95_ms", "recall_at_k"):
+                self.assertEqual(set(subject[field]), {"dense", "lexical", "hybrid"})
+                self.assertTrue(all(value >= 0 for value in subject[field].values()))
 
     def test_parent_rls_and_lexical_query(self):
         import psycopg

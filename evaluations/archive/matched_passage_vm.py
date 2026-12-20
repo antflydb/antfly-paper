@@ -9,12 +9,15 @@ import shutil
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 from dataset import sha256_file
 from engines import call
 from native_documents import publish
 from qualify import PG
+from trial_storage import allocated, monitor
 
 HERE = Path(__file__).resolve().parent
 
@@ -265,10 +268,29 @@ def run(args):
                 client += ["--pg-layout", args.pg_layout]
             if args.pilot:
                 client += ["--passage-pilot"]
-            with (folder / "client.log").open("wb") as log:
-                code = subprocess.run(
-                    client, env=env, stdout=log, stderr=subprocess.STDOUT
-                ).returncode
+            before = allocated(engine, container, antfly=mount)
+            stop = Event()
+            with (
+                ThreadPoolExecutor(1) as pool,
+                (folder / "client.log").open("wb") as log,
+            ):
+                samples = pool.submit(monitor, container, mount, stop)
+                try:
+                    code = subprocess.run(
+                        client, env=env, stdout=log, stderr=subprocess.STDOUT
+                    ).returncode
+                finally:
+                    stop.set()
+            publish(
+                folder / "storage.json",
+                dict(
+                    before_bytes=before,
+                    after_restart_bytes=allocated(engine, container, antfly=mount)
+                    if code == 0
+                    else None,
+                    **samples.result(),
+                ),
+            )
             receipt = (
                 folder / "rankings" / ("pilot.json" if args.pilot else "result.json")
             )

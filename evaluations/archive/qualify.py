@@ -10,6 +10,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from filter_profile import verify_ranking_passes
+from trial_storage import allocated
 
 ROOT = Path(__file__).resolve().parents[2]
 ANT = "ghcr.io/antflydb/antfly@sha256:5df6e5af4ad41c4f8b6b47497ed4618bb738faeac75525a38fa682cba2565d6d"
@@ -235,6 +236,8 @@ def main():
                 continue
             extra = []
             if args.retrieval_only:
+                subject = None if engine == "lance" else server
+                before = allocated(engine, subject, args.out / "lance-data")
                 extra.append("--retrieval-only")
                 if engine == "antfly":
                     extra.extend(["--access", "api_key"])
@@ -259,6 +262,11 @@ def main():
                 *extra,
                 env=env,
             )
+            if args.retrieval_only:
+                after = allocated(engine, subject, args.out / "lance-data")
+                (args.out / engine / "storage.json").write_text(
+                    json.dumps(dict(before_bytes=before, after_queries_bytes=after))
+                )
             if args.managed_weights and engine in ("antfly", "postgres"):
                 model_mount = []
                 for model in ("BAAI/bge-small-en-v1.5", "BAAI/bge-small-en"):

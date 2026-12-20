@@ -365,3 +365,28 @@ python3 compare_receipts.py --workload "$WORKLOAD" \
   --run opensearch "$OUT/retrieval/opensearch" --run vespa "$OUT/retrieval/vespa" \
   --run lance "$OUT/retrieval/lance"
 ```
+
+### Comparing performance receipts
+
+The retrieval refresh times initial create/load/finish, schema evolution and population,
+then the remaining indexed-count wait. Each adapter checks its own counts. These checks
+do not prove every document is searchable. Each channel runs sequentially across the
+same evolved variants. The private timing arrays include client work such as eligibility
+checks, page projection and hybrid fusion. The public audit exports nearest-rank
+p50/p95/p99/max and recall by channel. Embedded LanceDB and networked deployments
+have different overheads. These timings do not measure concurrent throughput.
+
+The matched passage report separates initial readiness, replacement write calls
+(including retries), last acknowledgement, searchable coverage plus the positive probe,
+and cutover. It reports the scheduled read distribution, drops and errors separately.
+Device bytes and operations cover baseline through cutover. Peak cgroup memory covers
+the container lifetime up to cutover.
+
+Disk footprints use allocated KiB from du, converted to bytes. Measure before loading
+and after retrieval, or after verified restart with both generations retained in the
+passage trial. The roots include PostgreSQL cluster files and WAL, Antfly's data
+directory, OpenSearch data, Vespa var and the LanceDB database respectively. This is
+deployment footprint at that instant, not compacted index size. The matched guest
+also samples filesystem usage every 15 seconds. Its peak growth can include unrelated
+filesystem activity and miss short spikes. Missing measurements stay null. Never
+substitute cumulative bytes written for retained size.
