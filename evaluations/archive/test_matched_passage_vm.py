@@ -7,6 +7,23 @@ from matched_passage_vm import check_cap
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_resource_delta_uses_only_capped_device(self):
+        from matched_passage_report import resource_metrics
+
+        def snapshot(i):
+            return {
+                "io_stat": f"1:0 rbytes=6789\n253:16 rbytes={i} wbytes=3 rios=2 wios=1",
+                "memory_peak_bytes": 53,
+            }
+
+        window = {"before_baseline": snapshot(20), "after_cutover": snapshot(26)}
+        self.assertEqual(resource_metrics(window, "253:16")["rbytes"], 6)
+        with self.assertRaises(ValueError):
+            resource_metrics(window, "253:17")
+        window["after_cutover"] = snapshot(18)
+        with self.assertRaises(ValueError):
+            resource_metrics(window, "253:16")
+
     def test_arrivals_separate_drops_from_failures(self):
         from matched_passage_report import summarize_reads
 

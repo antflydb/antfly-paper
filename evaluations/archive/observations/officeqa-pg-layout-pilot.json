@@ -1,0 +1,113 @@
+{
+  "pilot": true,
+  "driver_commit": "8fbb6b3",
+  "vcpus": 4,
+  "memory_gib": 8,
+  "read_iops": 6000,
+  "postgres_client": "3.3.9",
+  "postgres_pool": "3.3.3",
+  "trials": [
+    {
+      "engine": "postgres",
+      "layout": "shared",
+      "image": "pgvector/pgvector@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa",
+      "b_rows": 250000,
+      "last_write_s": 74.18290133296978,
+      "ready_s": 94.22022091702092,
+      "rows_per_s": 2653.3582448312577,
+      "a_dense_recall_at_20": 0.1313842203548086,
+      "baseline_through_cutover": {
+        "rbytes": 1609728,
+        "wbytes": 6613463040,
+        "rios": 153,
+        "wios": 27595,
+        "lifetime_peak_bytes_at_cutover": 6995140608
+      },
+      "baseline": {
+        "scheduled": 408,
+        "completed": 408,
+        "dropped": 0,
+        "errors": 0,
+        "empty": 0,
+        "ineligible": 0,
+        "latency_ms": {
+          "p50": 29.956415994092822,
+          "p95": 58.24899999424815,
+          "p99": 65.24320796597749,
+          "p100": 67.47433298733085
+        }
+      },
+      "active": {
+        "scheduled": 189,
+        "completed": 189,
+        "dropped": 0,
+        "errors": 0,
+        "empty": 0,
+        "ineligible": 0,
+        "latency_ms": {
+          "p50": 25.382917025126517,
+          "p95": 54.9604999832809,
+          "p99": 66.75025000004098,
+          "p100": 102.86124999402091
+        }
+      },
+      "restart_matches": [
+        true,
+        true
+      ],
+      "restart_verified_s": 0.6840419160434976,
+      "serving_and_restart_passed": true
+    },
+    {
+      "engine": "postgres",
+      "layout": "partitioned",
+      "image": "pgvector/pgvector@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa",
+      "b_rows": 250000,
+      "last_write_s": 74.80695854203077,
+      "ready_s": 103.35181224998087,
+      "rows_per_s": 2418.92226713273,
+      "a_dense_recall_at_20": 0.14383656240273887,
+      "baseline_through_cutover": {
+        "rbytes": 21012480,
+        "wbytes": 8304328704,
+        "rios": 2221,
+        "wios": 32836,
+        "lifetime_peak_bytes_at_cutover": 6972563456
+      },
+      "baseline": {
+        "scheduled": 408,
+        "completed": 408,
+        "dropped": 0,
+        "errors": 0,
+        "empty": 0,
+        "ineligible": 0,
+        "latency_ms": {
+          "p50": 25.520124996546656,
+          "p95": 41.45779099781066,
+          "p99": 58.042499993462116,
+          "p100": 85.85320797283202
+        }
+      },
+      "active": {
+        "scheduled": 207,
+        "completed": 207,
+        "dropped": 0,
+        "errors": 0,
+        "empty": 0,
+        "ineligible": 0,
+        "latency_ms": {
+          "p50": 23.816291999537498,
+          "p95": 48.663459019735456,
+          "p99": 55.562500027008355,
+          "p100": 62.10720899980515
+        }
+      },
+      "restart_matches": [
+        true,
+        true
+      ],
+      "restart_verified_s": 0.6178979579708539,
+      "serving_and_restart_passed": true
+    }
+  ]
+}

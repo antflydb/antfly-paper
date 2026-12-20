@@ -168,3 +168,16 @@ The follow-up uses one isolated Linux ARM64 guest with four vCPUs, 8 GiB RAM and
 PostgreSQL opens eight reader sessions per tenant and generation. Both PostgreSQL layouts enforce row-level security on the parent and use 128-row COPY transactions. The partitioned variant adds a list partition per tenant without direct grants to children. Both build GIN, HNSW and metadata indexes after ingestion, inside the measured readiness window. Lexical queries match any normalized English question lexeme. Antfly uses scoped API keys and the write acknowledgement level. Searchability requires complete row counts and an eligible result. The restart probe checks both generation counts and compares ordered page results for the selected dense probe. It does not check every stored vector.
 
 The 250,000-row pilot uses all 290,936 image rows and stops after a prefix of B. Pilot receipts are excluded from paper retrieval and full-build estimates. Keep the historical results above separate until the matched campaign is complete.
+
+### PostgreSQL layout pilot
+
+The [aggregate pilot receipts](officeqa-pg-layout-pilot.json) cover one run per layout, shared first, using the pinned PostgreSQL client. Both loaded the complete image index, then the first 250,000 expanded passage rows. Both passed the 408-read baseline and the two-generation restart check. Every scheduled read completed with at least one eligible page and no ineligible pages.
+
+| Layout | Last write (s) | B ready (s) | A reads during build | A p95 / p99 during build (ms) | A dense recall@20 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Shared | 74.18 | 94.22 | 189 | 54.96 / 66.75 | 13.14% |
+| List by tenant | 74.81 | 103.35 | 207 | 48.66 / 55.56 | 14.38% |
+
+Use tenant partitioning in the matched passage campaign. We selected it for the lower observed serving tail and the ability to build a separate HNSW index per tenant. The shared table reached readiness sooner. The recall column averages the 408 variants. Giving each of 90 questions equal weight, the partitioned minus shared difference was +1.17 percentage points (paired bootstrap 95% interval −1.49 to +4.44, 2,000 resamples, seed 1701). This pilot provides no clear evidence of a recall advantage.
+
+The guest recorded 153 and 2,221 device reads respectively from baseline through cutover. The pilot gives little information about a full index larger than RAM. An earlier smoke run used different client versions and omitted restart validation. It is excluded from the table.

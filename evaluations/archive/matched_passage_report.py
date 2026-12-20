@@ -35,6 +35,27 @@ def summarize_reads(rows, expected):
     )
 
 
+def resource_metrics(window, device):
+    """The interval includes baseline traffic. Cgroup memory peak is lifetime."""
+
+    def counters(sample):
+        for line in sample["io_stat"].splitlines():
+            name, *fields = line.split()
+            if name == device:
+                return {k: int(v) for k, v in (x.split("=", 1) for x in fields)}
+        raise ValueError("no I/O accounting for the capped device")
+
+    start = counters(window["before_baseline"])
+    end = counters(window["after_cutover"])
+    result = {k: end[k] - start[k] for k in ("rbytes", "wbytes", "rios", "wios")}
+    if min(result.values()) < 0:
+        raise ValueError("device counters reset within trial")
+    result["lifetime_peak_bytes_at_cutover"] = window["after_cutover"][
+        "memory_peak_bytes"
+    ]
+    return result
+
+
 def summarize(root):
     def read(path):
         return json.loads(path.read_text())
@@ -90,9 +111,19 @@ def summarize(root):
         baseline = summarize_reads(r["baseline_traffic"], 408)
         active = summarize_reads(r["traffic"], r["scheduled_arrivals"])
         recovery = r.get("recovery", {})
+        quality = r["results"]["a-after-schema-change-dense"]["quality"]
+        if quality["queries"] != 408 or quality["k"] != 20:
+            raise ValueError("incomplete serving quality cohort")
+        recovered = recovery.get("counts", [])
         passed = (
             read(folder / "exit.json")["code"] == 0
             and recovery.get("ordered_page_matches") == [True, True]
+            and len(recovered) == 2
+            and all(
+                counts and all(n == expected for n in counts.values())
+                for counts, expected in zip(recovered, (290936, n), strict=True)
+            )
+            and quality["ineligible"] == 0
             and not any(
                 s[k]
                 for s in (baseline, active)
@@ -108,6 +139,12 @@ def summarize(root):
                 last_write_s=r["b_writes_complete_seconds"],
                 ready_s=r["b_ready_seconds"],
                 rows_per_s=n / r["b_ready_seconds"],
+                a_dense_recall_at_20=quality["recall"],
+                baseline_through_cutover=resource_metrics(
+                    r["resource_window"], device["capped_device"]
+                )
+                if "resource_window" in r
+                else None,
                 baseline=baseline,
                 active=active,
                 restart_matches=recovery.get("ordered_page_matches"),
