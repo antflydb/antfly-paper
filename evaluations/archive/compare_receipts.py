@@ -93,7 +93,12 @@ def audit(workload, paths, k):
                 or (engine == "antfly" and run["access"] != "api_key")
             ):
                 raise ValueError("unexpected retrieval configuration")
-            signature = (run["input_sha256"], run["rows"], run["depth"])
+            signature = (
+                run["input_sha256"],
+                run["rows"],
+                run["depth"],
+                "lifecycle" in run,
+            )
             cells = {
                 mode: run["results"]["a-after-schema-change-" + mode] for mode in ranks
             }
@@ -139,6 +144,10 @@ def audit(workload, paths, k):
                         )
                         for pct in (50, 95, 99, 100)
                     }
+            if "lifecycle" in run:
+                from lifecycle import audit_lifecycle
+
+                row["lifecycle"] = audit_lifecycle(folder, run, row["storage"])
             row["recall_at_k"] = {
                 mode: score_pages(selected, ranking, k)["recall"]
                 for mode, ranking in ranks.items()

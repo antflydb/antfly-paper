@@ -401,12 +401,22 @@ def main():
     p.add_argument(
         "--restart-container", help="ID of a disposable matched Docker subject"
     )
+    p.add_argument("--lifecycle", action="store_true")
+    p.add_argument("--lifecycle-container")
     p.add_argument("--profile-latency", action="store_true")
     p.add_argument("--application-reader")
     p.add_argument("--pdf-models")
     p.add_argument("--pdf-refs", type=Path)
     p.add_argument("--replay-catalog", type=Path)
     args = p.parse_args()
+    if args.lifecycle and (
+        not args.retrieval_only
+        or args.qps != 2
+        or bool(args.lifecycle_container) != (args.engine != "lance")
+    ):
+        p.error(
+            "lifecycle requires retrieval-only at 2 qps and a disposable server ID except for Lance"
+        )
     if args.profile_latency and (args.engine != "antfly" or args.original_only):
         p.error("latency profiles require an Antfly migration")
     if args.b_batch_size and (
@@ -520,6 +530,13 @@ def run(args, resources, parser):
         return Lance(args.endpoint, prefix + g)
 
     a, b = build("a"), None if args.retrieval_only else build("b")
+    samples = None
+    lifecycle_result = {}
+    if args.lifecycle:
+        import lifecycle
+
+        samples = []
+        begin = lifecycle.counters(args.lifecycle_container)
     a_started = time.monotonic()
     if pdf_migration and isinstance(a, Antfly):
         a.create(a_dim, evolved=True)
@@ -572,12 +589,20 @@ def run(args, resources, parser):
     )
     report_b = write_progress("b", expected_b) if cached_pdf else None
     count = load(
-        a, a_inputs, "a", pdf_migration, live_rows=source("a"), progress=report_a
+        a,
+        a_inputs,
+        "a",
+        pdf_migration,
+        live_rows=source("a"),
+        progress=report_a,
+        write_samples=samples,
     )
     a.finish()
     if pdf_migration:
         if count != manifest["counts"]["a_rows"]:
             raise ValueError("page-image row count disagrees with the frozen inventory")
+        wait_for_indexed_rows(a, count, "A")
+    if args.lifecycle:
         wait_for_indexed_rows(a, count, "A")
     a_build_seconds = time.monotonic() - a_started
     if args.original_only:
@@ -602,9 +627,8 @@ def run(args, resources, parser):
         if args.retrieval_only
         else replay(a, "a", queries, args, "initial", gold, modes=a_modes)
     )
-    evolved_started = time.monotonic()
-    if not pdf_migration:
-        a.evolve()
+
+    def populate():
         if (
             a.populate_retention()
             if isinstance(a, Lance)
@@ -613,7 +637,31 @@ def run(args, resources, parser):
             raise ValueError("schema evolution row count changed")
         if not isinstance(a, Lance):
             a.finish()
-    if args.retrieval_only:
+
+    if args.lifecycle:
+        loaded = lifecycle.counters(args.lifecycle_container)
+        evolved_started, evolved_finished, indexed, traffic_result = lifecycle.evolve(
+            a, args, queries, gold, count, populate
+        )
+        evolved = lifecycle.counters(args.lifecycle_container)
+        publish(args.out / "insert-seconds.json", samples)
+        lifecycle_result["lifecycle"] = dict(
+            initial_resources=lifecycle.difference(begin, loaded),
+            evolution_resources=lifecycle.difference(loaded, evolved),
+            initial_rows_per_s=count / a_build_seconds,
+            initial_batch_size=2048 if isinstance(a, Lance) else 128,
+            initial_batches=len(samples),
+            initial_write_ms=lifecycle.distribution(samples),
+            concurrent=traffic_result,
+            measurement_scope="embedded process"
+            if isinstance(a, Lance)
+            else "server cgroup",
+        )
+    elif not pdf_migration:
+        evolved_started = time.monotonic()
+        a.evolve()
+        populate()
+    if args.retrieval_only and not args.lifecycle:
         evolved_finished = time.monotonic()
         wait_for_indexed_rows(a, count, "A")
         indexed = time.monotonic()
@@ -623,6 +671,10 @@ def run(args, resources, parser):
     if args.retrieval_only:
         from dataset import sha256_file
 
+        if args.lifecycle:
+            lifecycle_result["lifecycle"]["query_resources"] = lifecycle.difference(
+                evolved, lifecycle.counters(args.lifecycle_container)
+            )
         paths = [
             args.corpus / "manifest.json",
             args.corpus / "queries.json",
@@ -636,6 +688,24 @@ def run(args, resources, parser):
         digest = hashlib.sha256()
         for path in paths:
             digest.update(bytes.fromhex(sha256_file(path)))
+        if args.lifecycle:
+            # Count the same logical input independently of the engine wire format.
+            class ByteCounter:
+                size = 0
+
+                def insert(self, rows):
+                    for row in rows:
+                        metadata = {k: v for k, v in row.items() if k != "vec"}
+                        self.size += len(
+                            json.dumps(
+                                metadata, ensure_ascii=False, separators=(",", ":")
+                            ).encode()
+                        ) + 4 * len(row["vec"])
+
+            counter = ByteCounter()
+            if load(counter, a_inputs, "a", False) != count:
+                raise ValueError("logical byte count differs")
+            lifecycle_result["lifecycle"]["initial_logical_bytes"] = counter.size
         publish(
             args.out / "retrieval.json",
             dict(
@@ -646,6 +716,7 @@ def run(args, resources, parser):
                 k=args.k,
                 depth=args.depth,
                 input_sha256=digest.hexdigest(),
+                **lifecycle_result,
                 load_seconds=dict(
                     initial_create_load_finish=a_build_seconds,
                     schema_change_and_population=evolved_finished - evolved_started,
@@ -655,6 +726,8 @@ def run(args, resources, parser):
                 results=results,
             ),
         )
+        if args.lifecycle:
+            lifecycle.verify(a, args, queries, gold, count)
         return int(any(cell["quality"]["ineligible"] for cell in results.values()))
     results.update(replay(a, "a", queries, args, "original", gold, modes=a_modes))
     probes = [q for q in queries if q["phase"] == "after-schema-change"]

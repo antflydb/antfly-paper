@@ -4,7 +4,7 @@ import re
 import subprocess
 import time
 
-from engines import Pg, call
+from engines import OpenSearch, Pg, Vespa, call
 
 
 def docker(*args):
@@ -20,18 +20,22 @@ def counters(container):
     }
 
 
-def restart(container, engines, expected, probe):
+def restart(container, engines, expected, probe, *, label="officeqa.matched"):
     if not re.fullmatch("[a-f0-9]{64}", container):
         raise ValueError("expected full disposable container ID")
     pg = isinstance(engines[0], Pg)
-    port = "5432/tcp" if pg else "8080/tcp"
+    if label not in ("officeqa.lifecycle", "officeqa.matched"):
+        raise ValueError("unknown restart subject")
+    port = (
+        "5432/tcp"
+        if pg
+        else ("9200/tcp" if isinstance(engines[0], OpenSearch) else "8080/tcp")
+    )
     endpoint = docker("port", container, port).splitlines()[0]
     if not endpoint.startswith("127.0.0.1:"):
         raise ValueError("expected a loopback port")
     if (
-        docker(
-            "inspect", "-f", '{{index .Config.Labels "officeqa.matched"}}', container
-        )
+        docker("inspect", "-f", '{{index .Config.Labels "' + label + '"}}', container)
         != "1"
     ):
         raise ValueError("expected disposable matched subject")
@@ -48,7 +52,10 @@ def restart(container, engines, expected, probe):
             db.close()
     start = time.monotonic()
     docker("stop", "-t", "90", container)
-    if docker("inspect", "-f", "{{.State.ExitCode}}", container) != "0":
+    exit_code = int(docker("inspect", "-f", "{{.State.ExitCode}}", container))
+    if exit_code != 0 and not (
+        isinstance(engines[0], (OpenSearch, Vespa)) and exit_code == 143
+    ):
         raise RuntimeError("unclean shutdown")
     stopped = time.monotonic()
     docker("start", container)
@@ -57,13 +64,20 @@ def restart(container, engines, expected, probe):
         raise RuntimeError("unexpected port after restart")
     if not pg:
         for db in engines:
-            db.base = "http://" + address
+            if isinstance(db, OpenSearch):
+                db.url = "http://" + address + "/" + db.name
+            elif isinstance(db, Vespa):
+                db.url = "http://" + address
+            else:
+                db.base = "http://" + address
     while True:
         try:
             if pg:
                 url = "postgresql://postgres@" + address + "/postgres"
                 with psycopg.connect(url, connect_timeout=2) as conn:
                     conn.execute("SELECT 1")
+            elif isinstance(engines[0], (OpenSearch, Vespa)):
+                engines[0].indexed_counts()
             else:
                 call(engines[0].base + "/db/v1/tables", "GET", auth=engines[0].admin)
             break
@@ -93,6 +107,7 @@ def restart(container, engines, expected, probe):
             time.sleep(1)
     after = probe()
     return dict(
+        exit_code=exit_code,
         shutdown_s=stopped - start,
         service_ready_s=ready - stopped,
         verified_s=time.monotonic() - stopped,

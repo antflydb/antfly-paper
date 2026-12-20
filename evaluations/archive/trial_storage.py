@@ -1,5 +1,6 @@
 """Allocated database directory bytes, sampled outside timed work."""
 
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -50,12 +51,10 @@ def monitor(container, mount, stop):
     count = 0
     while True:
         try:
-            output = subprocess.check_output(
-                ["docker", "exec", container, "df", "-Pk", mount],
-                timeout=8,
-                stderr=subprocess.DEVNULL,
-            )
-            used = int(output.splitlines()[-1].split()[2]) * 1024
+            if container is None:
+                used = shutil.disk_usage(Path(mount).parent).used
+            else:
+                used = filesystem_used(container, mount)
             if start is None:
                 start = peak = used
             peak = max(peak, used)
@@ -67,3 +66,12 @@ def monitor(container, mount, stop):
                 sampled_peak_filesystem_growth_bytes=peak - start if count else None,
                 sample_count=count,
             )
+
+
+def filesystem_used(container, mount):
+    output = subprocess.check_output(
+        ["docker", "exec", container, "df", "-Pk", mount],
+        timeout=8,
+        stderr=subprocess.DEVNULL,
+    )
+    return int(output.splitlines()[-1].split()[2]) * 1024

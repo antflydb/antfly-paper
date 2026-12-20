@@ -390,3 +390,52 @@ deployment footprint at that instant, not compacted index size. The matched gues
 also samples filesystem usage every 15 seconds. Its peak growth can include unrelated
 filesystem activity and miss short spikes. Missing measurements stay null. Never
 substitute cumulative bytes written for retained size.
+
+### Five-engine performance and recovery
+
+Use an idle Docker host and a fresh output directory. Run the host Python client
+with the pinned retrieval dependencies. A separate interpreter for LanceDB can
+be selected with `--lance-python`. Keep the input and output directories private.
+
+```sh
+python3 qualify_lifecycle.py --engines postgres opensearch vespa lance antfly \
+  --corpus "$PUBLISHER_VECTORS" --workload "$WORKLOAD" \
+  --antfly-image "$RELEASE_DIGEST" --out "$OUT/lifecycle"
+python3 compare_receipts.py --workload "$WORKLOAD" \
+  --run postgres "$OUT/lifecycle/postgres" --run antfly "$OUT/lifecycle/antfly" \
+  --run vespa "$OUT/lifecycle/vespa" --run lance "$OUT/lifecycle/lance" \
+  --run opensearch "$OUT/lifecycle/opensearch"
+```
+
+1. Create A and load the same tenant-expanded publisher chunks. Time insert calls
+   and report rows/s through index finish and count verification. The server adapters
+   submit 128 rows per call to the adapter. Vespa sends one request per row.
+   Embedded LanceDB adds 2,048 rows per call. Antfly uses full_index here and
+   write for the separate passage migration. Batch percentiles describe these
+   adapter settings and do not imply equivalent durability barriers.
+2. Schedule hybrid reads using the initial filters at two arrivals per second
+   with eight slots while evolving the schema and populating retention metadata.
+   Each query checks candidate eligibility. Count drops, errors and empty results.
+   Completed reads per second include drain time. This is a fixed offered load.
+   Different update durations expose different numbers of repeated queries.
+3. After count verification, drain concurrent reads and replay the evolved filters
+   sequentially. Report recall and latency by channel separately from live traffic.
+4. Restart the disposable server or reopen LanceDB in a fresh interpreter. Compare
+   counts and ordered dense page IDs for the first evolved query per tenant.
+   Verification time starts after shutdown and includes client reconnection.
+   Record SIGTERM exit 143 separately for OpenSearch and Vespa. This checks
+   planned restart behavior only. A failed server trial retains its container.
+
+The resource windows cover initial creation through indexed count, evolution
+through concurrent drain, and sequential retrieval. Linux server metrics sum
+cgroup v2 I/O counters and measure CPU seconds and lifetime peak memory.
+Embedded metrics include the client process, its peak RSS and OS-accounted
+disk bytes. Per-operation counts are unavailable for the embedded process.
+Cache hits, deferred writeback and storage layers affect these counters.
+Initial write amplification divides accounted write bytes by logical input
+bytes (compact UTF-8 JSON metadata including identity and body, plus four
+bytes per vector coordinate). It excludes later background writes. Peak disk
+growth samples the underlying filesystem, including other activity, every
+15 seconds. Allocated bytes per row use the whole data directory after restart.
+Neither footprint implies a fully compacted index. The audit rejects mixing
+lifecycle trials with the earlier sequential-only refresh.
