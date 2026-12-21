@@ -13,7 +13,15 @@ from pathlib import Path
 
 from arrival_schedule import TRAFFIC_PROTOCOL, arrival_window
 from corpus import MIGRATION_EMBEDDER, archive_embed, chunk_rows
-from engines import MAX_INFLIGHT_READS, Antfly, Lance, OpenSearch, Pg, Vespa
+from engines import (
+    MAX_INFLIGHT_READS,
+    Antfly,
+    Lance,
+    OpenSearch,
+    Pg,
+    TenantTables,
+    Vespa,
+)
 from evidence import fuse, is_pdf_migration, score_pages
 from native_documents import publish
 
@@ -188,7 +196,10 @@ def load(
     row_limit=None,
     write_samples=None,
 ):
-    batch = []
+    partitioned = isinstance(engine, TenantTables)
+    if partitioned and row_limit is not None:
+        raise ValueError("tenant layout requires the complete workload")
+    batches = {}
     count = 0
     batch_size = batch_size or (2048 if isinstance(engine, Lance) else 128)
 
@@ -220,6 +231,8 @@ def load(
         else migration_rows(path, models, metrics, replacement)
     ):
         for tenant, meta in {**chunk["views"], "public": {}}.items():
+            key = tenant if partitioned else None
+            batch = batches.setdefault(key, [])
             identity = hashlib.sha256(
                 (tenant + "\0" + chunk["id"]).encode()
             ).hexdigest()
@@ -244,12 +257,13 @@ def load(
                     progress(count)
                 if count == row_limit:
                     return count
-                batch = []
-    if batch:
-        write_batch(batch)
-        count += len(batch)
-        if progress:
-            progress(count)
+                batches[key] = []
+    for batch in batches.values():
+        if batch:
+            write_batch(batch)
+            count += len(batch)
+            if progress:
+                progress(count)
     return count
 
 
@@ -296,7 +310,11 @@ def replay(
             )
             times.append(time.monotonic() - start)
         label = f"{gen}-{phase}-{mode}{suffix}"
-        if getattr(args, "retrieval_only", False):
+        if getattr(args, "retrieval_only", False) or (
+            getattr(args, "postcutover_effort", False)
+            and gen == "b"
+            and phase == "after-schema-change"
+        ):
             publish(args.out / (label + "-seconds.json"), times)
         (args.out / (label + ".json")).write_text(json.dumps(rankings))
         by_mode[label] = {
@@ -391,6 +409,7 @@ def main():
     )
     p.add_argument("--b-batch-size", type=int, choices=(128, 512, 2048))
     p.add_argument("--pg-layout", choices=("shared", "partitioned"))
+    p.add_argument("--antfly-tenant-tables", action="store_true")
     p.add_argument("--pg-any-lexeme", action="store_true")
     p.add_argument("--passage-pilot", action="store_true")
     p.add_argument(
@@ -404,6 +423,11 @@ def main():
     p.add_argument("--lifecycle", action="store_true")
     p.add_argument("--lifecycle-container")
     p.add_argument("--profile-latency", action="store_true")
+    p.add_argument(
+        "--postcutover-effort",
+        action="store_true",
+        help="After recovery, measure dense effort on frozen passage queries separately",
+    )
     p.add_argument("--application-reader")
     p.add_argument("--pdf-models")
     p.add_argument("--pdf-refs", type=Path)
@@ -419,6 +443,15 @@ def main():
         )
     if args.profile_latency and (args.engine != "antfly" or args.original_only):
         p.error("latency profiles require an Antfly migration")
+    if (args.postcutover_effort or args.antfly_tenant_tables) and (
+        args.engine != "antfly"
+        or not args.restart_container
+        or args.passage_pilot
+        or args.access != "api_key"
+        or args.retrieval_only
+        or args.original_only
+    ):
+        p.error("diagnostics require a full matched Antfly API-key migration")
     if args.b_batch_size and (
         args.engine not in ("antfly", "lance")
         or args.pdf_models
@@ -456,6 +489,9 @@ def run(args, resources, parser):
         raise ValueError("corpus queries and workload judgments disagree")
     args.out.mkdir(parents=True, exist_ok=False)
     pdf_migration = is_pdf_migration(manifest)
+    tenant_tables = getattr(args, "antfly_tenant_tables", False)
+    if tenant_tables and (not pdf_migration or args.pdf_models):
+        parser.error("tenant tables require frozen PDF inputs")
     if pdf_migration and (
         args.migration_models
         or args.original_only
@@ -503,7 +539,8 @@ def run(args, resources, parser):
 
     def build(g):
         if args.engine == "antfly":
-            return Antfly(
+            cls = TenantTables if tenant_tables and g == "b" else Antfly
+            return cls(
                 args.endpoint,
                 prefix + g,
                 "write" if pdf_migration or g == "b" else "full_index",
@@ -977,6 +1014,9 @@ def run(args, resources, parser):
         )
     if isinstance(b, Antfly):
         receipt["antfly_evolved_schema"] = b.schema(evolved=True)
+    if isinstance(b, TenantTables):
+        receipt["antfly_b_layout"] = "tenant-tables"
+        receipt["antfly_b_tenant_rows"] = b.acknowledged
     if args.restart_container:
         from passage_recovery import restart
 
@@ -1002,17 +1042,24 @@ def run(args, resources, parser):
     if args.profile_latency:
         profile_latency_probes(args.out, results, queries, {"a": a, "b": b}, args.depth)
     missed = max(0, receipt["scheduled_arrivals"] - len(observed))
-    return int(
-        bool(
-            missed
-            or (
-                args.restart_container
-                and not all(receipt["recovery"]["ordered_page_matches"])
-            )
-            or any(r.get("error") or r.get("ineligible") for r in baseline + observed)
-            or any(r.get("quality", {}).get("ineligible") for r in results.values())
+    invalid_read = bool(
+        (
+            args.restart_container
+            and not all(receipt["recovery"]["ordered_page_matches"])
         )
+        or any(r.get("ineligible") for r in baseline + observed)
+        or any(r.get("quality", {}).get("ineligible") for r in results.values())
     )
+    # A missed arrival still fails qualification. Keep the warm diagnostic
+    # available when the recovered indexes passed visibility and restart checks.
+    failed = bool(
+        missed or invalid_read or any(r.get("error") for r in baseline + observed)
+    )
+    if getattr(args, "postcutover_effort", False) and not invalid_read:
+        from postcutover_effort import run_diagnostic
+
+        run_diagnostic(b, queries, gold, args, observations)
+    return int(failed)
 
 
 if __name__ == "__main__":

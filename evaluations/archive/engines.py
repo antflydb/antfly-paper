@@ -304,8 +304,8 @@ class Antfly:
         )
         return ApiKey(r["key_id"], r["key_secret"])
 
-    def create_readers(self):
-        for tenant in ("public", "archive", "audit"):
+    def create_readers(self, tenants=("public", "archive", "audit")):
+        for tenant in tenants:
             login, password = self.name + tenant, secrets.token_hex(24)
             call(
                 self.base + "/auth/v1/users/" + login,
@@ -401,7 +401,9 @@ class Antfly:
             table = call(self.base + self.path, "GET", auth=self.admin)
         self.text_index = target
 
-    def query(self, q, vector, mode, depth, *, profile=False):
+    def query(
+        self, q, vector, mode, depth, *, profile=False, effort=None, ids_only=False
+    ):
         terms = [
             (
                 {
@@ -420,7 +422,7 @@ class Antfly:
         body = {
             "table": self.name,
             "limit": depth,
-            "fields": ["page"],
+            "fields": [] if ids_only else ["page"],
             "filter_query": {"conjuncts": terms}
             if len(terms) > 1
             else terms[0]
@@ -429,6 +431,12 @@ class Antfly:
         }
         if profile:
             body["profile"] = True
+        if effort is not None:
+            if mode == "lexical" or not 0 <= effort <= 1:
+                raise ValueError(
+                    "search effort requires a vector and a value in [0, 1]"
+                )
+            body["search_effort"] = effort
         if mode in ("lexical", "native_hybrid"):
             body["full_text_search"] = {"match": q["question"], "field": "body"}
         if mode != "lexical":
@@ -446,6 +454,55 @@ class Antfly:
     def search(self, q, vector, mode, depth):
         r = self.query(q, vector, mode, depth)
         return [(x["_id"], x["_source"]["page"]) for x in r["hits"]["hits"]]
+
+
+class TenantTables(Antfly):
+    """Diagnostic layout for B. Preserve row filters even on a single-tenant table."""
+
+    tenants = ("public", "archive", "audit")
+
+    def create(self, dim, *, evolved=False):
+        if self.access != "api_key" or not evolved:
+            raise ValueError("tenant tables require the evolved API-key workload")
+        self.parts = {}
+        self.acknowledged = dict.fromkeys(self.tenants, 0)
+        for tenant in self.tenants:
+            part = Antfly(
+                self.base, self.name + tenant, self.sync_level, access=self.access
+            )
+            part.create_indexes(dim, evolved=True)
+            part.create_readers((tenant,))
+            owner = part.readers[tenant].split(":")[0]
+            self.readers[tenant] = part.readers[tenant] = part.api_key(owner)
+            self.parts[tenant] = part
+        self.admin = self.api_key(self.admin.split(":")[0])
+        for part in self.parts.values():
+            part.admin = self.admin
+
+    def insert(self, rows, *, timings=None):
+        tenant = rows[0]["tenant"]
+        if any(r["tenant"] != tenant for r in rows):
+            raise ValueError("cannot send a mixed batch to one tenant table")
+        self.parts[tenant].insert(rows, timings=timings)
+        self.acknowledged[tenant] += len(rows)
+
+    def indexed_counts(self):
+        totals = {}
+        for tenant, part in self.parts.items():
+            part.base = self.base  # Docker can reassign the port across a restart.
+            counts = part.indexed_counts()
+            if set(counts) != {part.text_index, "vec"}:
+                raise ValueError("missing tenant index")
+            for name, value in counts.items():
+                if value > self.acknowledged[tenant]:
+                    raise ValueError("tenant index exceeds acknowledged row count")
+                totals[name] = totals.get(name, 0) + value
+        return totals
+
+    def query(self, q, vector, mode, depth, **opts):
+        part = self.parts[q["tenant"]]
+        part.base = self.base
+        return part.query(q, vector, mode, depth, **opts)
 
 
 class Lance:

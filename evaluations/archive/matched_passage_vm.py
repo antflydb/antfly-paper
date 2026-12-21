@@ -100,6 +100,9 @@ def run(args):
             "order": order,
             "pilot": args.pilot,
             "postgres_layout": args.pg_layout,
+            "antfly_b_layout": "tenant-tables"
+            if getattr(args, "antfly_tenant_tables", False)
+            else "shared",
             "read_iops": args.read_iops,
             "device": args.device,
             "prepared_sha256": FINGERPRINT,
@@ -264,6 +267,10 @@ def run(args):
             ]
             if engine == "antfly":
                 client += ["--access", "api_key"]
+                if args.postcutover_effort:
+                    client.append("--postcutover-effort")
+                if args.antfly_tenant_tables:
+                    client.append("--antfly-tenant-tables")
             else:
                 client += ["--pg-layout", args.pg_layout]
             if args.pilot:
@@ -324,12 +331,22 @@ if __name__ == "__main__":
     parser.add_argument("--antfly-image")
     parser.add_argument("--engine", choices=("postgres", "antfly"))
     parser.add_argument("--pilot", action="store_true")
+    parser.add_argument("--antfly-tenant-tables", action="store_true")
+    parser.add_argument(
+        "--postcutover-effort",
+        action="store_true",
+        help="After the full Antfly receipt, run a separate warm search-effort diagnostic",
+    )
     parser.add_argument(
         "--pg-layout", choices=("shared", "partitioned"), default="partitioned"
     )
     parser.add_argument("--device", default="/dev/vdb")
     parser.add_argument("--read-iops", type=int, default=6000)
     args = parser.parse_args()
+    if (args.postcutover_effort or args.antfly_tenant_tables) and (
+        args.pilot or args.engine != "antfly"
+    ):
+        parser.error("Antfly diagnostics require --engine antfly and a full trial")
     if args.engine != "postgres" and not args.antfly_image:
         parser.error("Antfly requires a released image")
     if args.pilot and not args.engine:

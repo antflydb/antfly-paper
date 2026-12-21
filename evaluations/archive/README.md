@@ -367,6 +367,62 @@ python3 matched_passage_vm.py --corpus "$PDF_VECTORS" --workload "$WORKLOAD" \
 python3 matched_passage_report.py "$OUT/full"
 ```
 
+### Dense search effort after cutover
+
+For a separate Antfly diagnostic, use a fresh output directory and add
+`--engine antfly --postcutover-effort` to the full run. The runner first
+records the usual migration, cutover, search and restart results with the
+server default. It then repeats the 408 dense queries three times with the
+same settings on the recovered database before sweeping effort. See
+`rankings/effort/repeats.json` for page order agreement with the first
+post-cutover pass, latency by filter and container I/O per repeat. A restart
+does not clear the guest page cache. These are successive passes, not
+independent cold starts.
+Container lifetime resource counters include the extra work. Compare the
+original latency receipt separately from this warm diagnostic.
+
+The sweep groups all variants of a normalized question together. It orders
+the groups by SHA-256 of the normalized question and uses the first fifth
+for calibration. It tests the default and eight lower effort settings,
+then freezes up to two alternatives before scoring the remaining groups.
+One candidate prioritizes speed within half a percentage point of the
+default's calibration recall. The other prioritizes recall below the
+historical PostgreSQL p95 of 795.27 ms. If a constraint has no qualifying
+point the runner tests the highest-recall or fastest alternative, respectively.
+
+Read `rankings/effort/selection.json` and `rankings/effort/result.json`
+on the private host. The held-out interval resamples question groups.
+The full replay includes the calibration set and alternates the first
+setting across queries. A second warm pass in `serial.json` runs each
+setting separately in the original query order and checks page rankings
+against the interleaved run. Validate any chosen setting on a fresh cutover
+before drawing a performance conclusion against another engine.
+
+`profiles.json` samples the median, p95, p99 and slowest default requests
+in each filter group. `projection.json` repeats those probes with page
+projection and IDs alone, alternates which goes first and requires identical
+ordered IDs. These profiled requests are outside the timing runs. Container
+counters include background activity. The difference between the two arms
+estimates incremental projection cost and cannot attribute all primary-store
+reads to projection. Keep the raw profiles on the benchmark machine.
+
+For a separate physical-layout comparison, add `--antfly-tenant-tables`
+to a fresh Antfly run. Generation A stays shared. Generation B uses three
+one-shard tables, one per benchmark tenant. The client batches 128 rows
+per table, routes by tenant, and uses a table-specific API key with the
+original row policy. All three tables must reach their own acknowledged
+counts on both indexes. This changes tree construction and application
+routing. Compare recall alongside latency and account for the extra tables.
+
+For a separate read sample on an isolated Linux benchmark disk, an operator
+with access to the guest's tracefs can run
+`python3 passage_read_mix.py "$DISPOSABLE_VOLUME_ID" 30` inside the guest.
+The script restricts its transient trace instance to reads on the backing
+disk and classifies requests against stable extents of that Docker volume.
+It prints aggregate counters. Compare issued reads to completions with
+allowance for in-flight requests. Report the unmapped fraction and the
+sample window. Keep this instrumentation outside the scored run.
+
 The separate publisher-text refresh uses the original five-engine cohort, with no model calls. Use a Docker host with the repository, inputs and output mounted into the guest. The PostgreSQL adapter uses disjunctive English lexemes. Antfly uses scoped API keys. The scorer rejects mixed historical and refreshed cohorts.
 
 ```sh
