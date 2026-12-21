@@ -62,6 +62,24 @@ def check_cap(lines, device, rate):
         raise RuntimeError("unverified database read cap")
 
 
+def monitor_residency(container, stop, path):
+    keys = ("anon", "file", "pgmajfault", "workingset_refault_file")
+    with path.open("x") as out:
+        while not stop.wait(20):
+            try:
+                raw = subprocess.check_output(
+                    ["docker", "exec", container, "cat", "/sys/fs/cgroup/memory.stat"],
+                    timeout=8,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                )
+                counters = dict(line.split() for line in raw.splitlines())
+                sample = {key: int(counters[key]) for key in keys}
+            except (subprocess.SubprocessError, OSError, KeyError, ValueError):
+                continue  # A restart can interrupt a sample. The report checks coverage.
+            print(json.dumps(dict(t=int(time.time()), **sample)), file=out, flush=True)
+
+
 def run(args):
     guest = json.loads(docker("info", "--format", "{{json .}}"))
     if (
@@ -278,16 +296,26 @@ def run(args):
             before = allocated(engine, container, antfly=mount)
             stop = Event()
             with (
-                ThreadPoolExecutor(1) as pool,
+                ThreadPoolExecutor(2) as pool,
                 (folder / "client.log").open("wb") as log,
             ):
                 samples = pool.submit(monitor, container, mount, stop)
+                resident = None
                 try:
+                    if getattr(args, "memory_timeline", False):
+                        resident = pool.submit(
+                            monitor_residency,
+                            container,
+                            stop,
+                            folder / "resident.jsonl",
+                        )
                     code = subprocess.run(
                         client, env=env, stdout=log, stderr=subprocess.STDOUT
                     ).returncode
                 finally:
                     stop.set()
+            if resident is not None:
+                resident.result()
             publish(
                 folder / "storage.json",
                 dict(
@@ -331,6 +359,11 @@ if __name__ == "__main__":
     parser.add_argument("--antfly-image")
     parser.add_argument("--engine", choices=("postgres", "antfly"))
     parser.add_argument("--pilot", action="store_true")
+    parser.add_argument(
+        "--memory-timeline",
+        action="store_true",
+        help="Record cgroup memory counters every 20 seconds",
+    )
     parser.add_argument("--antfly-tenant-tables", action="store_true")
     parser.add_argument(
         "--postcutover-effort",
@@ -343,9 +376,9 @@ if __name__ == "__main__":
     parser.add_argument("--device", default="/dev/vdb")
     parser.add_argument("--read-iops", type=int, default=6000)
     args = parser.parse_args()
-    if (args.postcutover_effort or args.antfly_tenant_tables) and (
-        args.pilot or args.engine != "antfly"
-    ):
+    if (
+        args.postcutover_effort or args.antfly_tenant_tables or args.memory_timeline
+    ) and (args.pilot or args.engine != "antfly"):
         parser.error("Antfly diagnostics require --engine antfly and a full trial")
     if args.engine != "postgres" and not args.antfly_image:
         parser.error("Antfly requires a released image")

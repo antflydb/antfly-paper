@@ -7,6 +7,89 @@ from matched_passage_vm import check_cap
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_replacement_summary_separates_repeats_and_private_records(self):
+        from matched_passage_report import scored_replacement
+
+        scores = {
+            "b-after-schema-change-" + mode: dict(
+                queries=408,
+                p95_seconds=0.8,
+                quality=dict(
+                    queries=408,
+                    k=20,
+                    recall=0.26,
+                    ineligible=0,
+                    per_query={"private": {}},
+                ),
+            )
+            for mode in ("lexical", "dense", "hybrid")
+        }
+        scores["b-original-dense"] = {"p95_seconds": 99}
+        dense = scores["b-after-schema-change-dense"]["quality"]
+        dense["ineligible"] = 2
+        result = scored_replacement(scores)
+        self.assertNotIn("private", str(result))
+        self.assertEqual(
+            result["dense"],
+            dict(queries=408, p95_ms=800, recall_at_20=0.26, ineligible=2),
+        )
+        dense["queries"] = 90
+        with self.assertRaises(ValueError):
+            scored_replacement(scores)
+
+    def test_dense_memory_only_uses_complete_samples_inside_one_pass(self):
+        from matched_passage_report import dense_residency
+
+        samples = [
+            dict(
+                t=i * 20,
+                anon=100 - i,
+                file=100 + i,
+                pgmajfault=i * 3,
+                workingset_refault_file=i * 5,
+            )
+            for i in range(7)
+        ]
+        result = dense_residency(samples, 20.3, 100.5)
+        self.assertEqual(result["samples"], 3)
+        self.assertEqual(result["anon_bytes"], dict(first=98, last=96, peak=98))
+        self.assertEqual(result["file_bytes"]["last"], 104)
+        self.assertEqual(result["pgmajfault"], 6)
+        self.assertEqual(result["workingset_refault_file"], 10)
+        for bad in ([], samples[:2] + samples[4:], samples[::-1]):
+            with self.assertRaises(ValueError):
+                dense_residency(bad, 1, 121)
+        samples[3]["pgmajfault"] = 0
+        with self.assertRaises(ValueError):
+            dense_residency(samples, 1, 121)
+
+    def test_memory_monitor_limits_output_and_resumes_after_restart(self):
+        import json
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import Mock, patch
+
+        from matched_passage_vm import monitor_residency
+
+        stop = Mock()
+        stop.wait.side_effect = [False, False, True]
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("matched_passage_vm.subprocess.check_output") as read,
+        ):
+            out = Path(tmp) / "memory.jsonl"
+            read.side_effect = [
+                subprocess.TimeoutExpired("docker", 8),
+                "anon 30\nfile 40\npgmajfault 50\nworkingset_refault_file 60\nunrelated 5\n",
+            ]
+            monitor_residency("subject", stop, out)
+            row = json.loads(out.read_text())
+            self.assertIsInstance(row.pop("t"), int)
+            self.assertEqual(
+                row, dict(anon=30, file=40, pgmajfault=50, workingset_refault_file=60)
+            )
+
     def test_write_sample_coverage(self):
         from matched_passage_report import write_latency
 

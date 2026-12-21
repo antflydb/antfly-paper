@@ -74,7 +74,63 @@ def write_latency(r):
     }
 
 
-def summarize(root):
+def scored_replacement(results):
+    """Keep the first filtered pass separate from warm effort diagnostics."""
+    out = {}
+    for mode in ("lexical", "dense", "hybrid"):
+        row = results["b-after-schema-change-" + mode]
+        q = row["quality"]
+        if (
+            row["queries"] != 408
+            or q["queries"] != 408
+            or q["k"] != 20
+            or not 0 <= q["recall"] <= 1
+            or not 0 < row["p95_seconds"] < math.inf
+            or type(q["ineligible"]) is not int
+            or q["ineligible"] < 0
+        ):
+            raise ValueError("invalid replacement cohort or measurements")
+        out[mode] = dict(
+            queries=408,
+            p95_ms=1000 * row["p95_seconds"],
+            recall_at_20=q["recall"],
+            ineligible=q["ineligible"],
+        )
+    return out
+
+
+def dense_residency(samples, lexical_end, dense_end):
+    """Summarize only samples wholly inside the first timed dense pass.
+
+    Sampling runs every 20 seconds, with time recorded in whole seconds.
+    File residency and anonymous bytes are gauges. Faults and refaults are
+    cumulative for one cgroup. Deltas cover only the sampled interval.
+    """
+    rows = [r for r in samples if lexical_end < r["t"] and r["t"] + 1 <= dense_end]
+    if (
+        len(rows) < 2
+        or rows[0]["t"] - lexical_end > 42
+        or dense_end - rows[-1]["t"] > 42
+        or any(not 0 < b["t"] - a["t"] <= 42 for a, b in zip(rows, rows[1:]))
+    ):
+        raise ValueError("incomplete dense memory series")
+    out = dict(samples=len(rows), sampled_s=rows[-1]["t"] - rows[0]["t"])
+    for key in ("anon", "file", "pgmajfault", "workingset_refault_file"):
+        values = [r[key] for r in rows]
+        if any(type(v) is not int or v < 0 for v in values):
+            raise ValueError("invalid cgroup sample")
+        if key in ("anon", "file"):
+            out[key + "_bytes"] = dict(
+                first=values[0], last=values[-1], peak=max(values)
+            )
+        else:
+            if any(a > b for a, b in zip(values, values[1:])):
+                raise ValueError("cgroup counters reset during dense pass")
+            out[key] = values[-1] - values[0]
+    return out
+
+
+def summarize(root, resident=None):
     def read(path):
         return json.loads(path.read_text())
 
@@ -86,6 +142,8 @@ def summarize(root):
         or p["read_iops"] != 6000
     ):
         raise ValueError("unexpected corpus or resource envelope")
+    if resident is not None and (p["pilot"] or p["order"] != ["antfly"]):
+        raise ValueError("memory series requires a single full Antfly trial")
     trials = []
     for i, engine in enumerate(p["order"], 1):
         folder = root / f"{i}-{engine}"
@@ -132,6 +190,24 @@ def summarize(root):
         quality = r["results"]["a-after-schema-change-dense"]["quality"]
         if quality["queries"] != 408 or quality["k"] != 20:
             raise ValueError("incomplete serving quality cohort")
+        layout = r.get("postgres_layout")
+        if engine == "antfly":
+            layout = r.get("antfly_b_layout", "shared")
+            if layout not in ("shared", "tenant-tables") or layout != p.get(
+                "antfly_b_layout", "shared"
+            ):
+                raise ValueError("unexpected Antfly replacement layout")
+        replacement = {} if p["pilot"] else scored_replacement(r["results"])
+        memory = None
+        if resident is not None:
+            # Use the original private run directory. A copied file's mtime
+            # may no longer identify the boundary between serial passes.
+            ranks = folder / "rankings"
+            memory = dense_residency(
+                (json.loads(line) for line in resident.read_text().splitlines()),
+                (ranks / "b-after-schema-change-lexical.json").stat().st_mtime,
+                (ranks / "b-after-schema-change-dense.json").stat().st_mtime,
+            )
         recovered = recovery.get("counts", [])
         passed = (
             read(folder / "exit.json")["code"] == 0
@@ -142,6 +218,7 @@ def summarize(root):
                 for counts, expected in zip(recovered, (290936, n), strict=True)
             )
             and quality["ineligible"] == 0
+            and not any(v["ineligible"] for v in replacement.values())
             and not any(
                 s[k]
                 for s in (baseline, active)
@@ -151,7 +228,9 @@ def summarize(root):
         trials.append(
             dict(
                 engine=engine,
-                layout=r.get("postgres_layout"),
+                layout=layout,
+                first_replacement_pass=replacement or None,
+                first_dense_residency=memory,
                 image=p["images"][engine],
                 storage=storage_metrics(folder),
                 initial_ready_s=r["a_build_seconds"],
@@ -184,6 +263,12 @@ def summarize(root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
+    parser.add_argument(
+        "--resident",
+        type=Path,
+        help="private 20-second cgroup samples from the same Antfly run",
+    )
+    args = parser.parse_args()
     print(
-        json.dumps(summarize(parser.parse_args().directory), indent=2, allow_nan=False)
+        json.dumps(summarize(args.directory, args.resident), indent=2, allow_nan=False)
     )

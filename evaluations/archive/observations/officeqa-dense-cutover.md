@@ -147,3 +147,27 @@ reading wider ranges. First-pass results overlapped, and the comparison
 did not establish a consistent advantage for sampling. These results
 apply to restarted containers on the retained shared index. The original
 3,876 ms first-pass p95 remains the result for the uninterrupted migration.
+
+## Reproducing the first-pass measurements
+
+Run the full matched driver with `--engine antfly --memory-timeline`.
+Keep the original ranking file timestamps and the trial's own private
+memory samples together. Use `--antfly-tenant-tables` only in a separate
+partitioned trial. The optional `--postcutover-effort` diagnostic follows
+the scored pass and restart check.
+
+```sh
+python3 matched_passage_report.py "$run" --resident "$run/1-antfly/resident.jsonl"
+```
+
+The report records each channel's first filtered pass across 408 variants
+and checks eligibility separately from scheduled traffic. The memory
+summary covers samples between completion of the lexical ranking file
+and completion of the dense ranking file. It excludes later hybrid
+queries and restart. Use the original files on the benchmark host.
+A file copy can change those timestamps. Sampling runs every 20 seconds.
+The report rejects gaps over 42 seconds, insufficient coverage and
+decreasing cumulative counters. Fault and refault counts cover the
+sampled portion of the pass for the whole cgroup. They include any
+concurrent maintenance. File cache and anonymous bytes describe residency,
+and neither counter identifies the owner of an allocation.
