@@ -73,3 +73,77 @@ anonymous memory rose to roughly 2.75 GiB by the third repeat. This
 correlates with increased room for cached files. The restart also changed
 the runtime caches and background activity, so the observation alone does
 not identify an allocator leak or the cause of the first-pass tail.
+
+## Search effort on the retained shared index
+
+After the three default passes, we tried nine settings from 0.20 through
+0.50 on 81 variants. We selected 0.46 for comparison with 0.50 on 327
+held-out variants. Splitting by question kept variants of a question
+together. The following results include both calibration and held-out
+variants only where indicated.
+
+| Effort | Held-out recall@20 | Held-out interleaved p95 (ms) | Serial recall@20, all 408 | Serial p95 (ms), all 408 |
+| --- | ---: | ---: | ---: | ---: |
+| 0.50 | 26.38% | 579 | 26.09% | 518 |
+| 0.46 | 26.55% | 577 | 26.17% | 538 |
+
+For 0.46 minus 0.50, the paired 95% interval spans −0.69 to +1.14
+percentage points for recall and −1.50% to +1.28% for the relative change
+in p95. The bootstrap resamples held-out questions 3,000 times. Each
+setting reproduced all 408 of its own ordered page lists in a separate
+serial pass, with 0.46 running first. These are warm measurements. They
+give no clear latency advantage to the lower effort setting.
+
+Four profiled requests at 0.50 had medians of 565 ms for the database
+request and 20 ms for HBC search. The original profile omitted the time
+spent deriving search constraints. Four paired projection probes had
+median client times of 565 ms for IDs alone and 561 ms with pages.
+These small diagnostic samples cannot attribute the cold first-pass tail.
+
+## Controlled posting refill
+
+Use `retained_posting_ab.compare` with the stopped, archived test
+database, pinned image, original dense rankings, judgments and frozen
+query vectors on the private host. Keep its credentials local. The
+procedure starts one diagnostic container at a time. The fixed sample takes
+positions ⌊408i / 48⌋ for i from 0 through 47. Each arm probes the last
+selected query once before timing. It runs the sample twice, then again
+after targeted memory reclamation. All three passes require the authorized
+candidate set, identical ordered IDs and pages for up to 100 candidates
+across runs and the original ordered top 20 distinct pages.
+
+The host preparation callback requests Linux `POSIX_FADV_DONTNEED` on
+closed posting files in the stopped volume only. The pressure callback
+requests the smaller of 1.5 GiB and one third of the diagnostic container's
+current memory from its own cgroup v2 `memory.reclaim` file. Record actual
+memory before and after. Both mechanisms depend on kernel cache state.
+The remaining files can be warm across restarts. Reads are cgroup device
+operations for the whole server during the pass. Runs use the same 6,000
+read IOPS cap. These controlled measurements do not reproduce the original
+post-ingestion cache state.
+
+### Retained results on `eb990cbed9`
+
+We repeated the four configurations in reverse order. Each pair below
+shows the first run followed by its repeat. Times are nearest-rank p95
+across 48 calls. The read counts and decimal MB cover the last pass.
+
+| Refill | Sample | First p95 (ms) | Repeat p95 (ms) | After reclaim p95 (ms) | Reads after reclaim | MB after reclaim |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Off | Off | 906 / 763 | 700 / 730 | 1,379 / 827 | 108,494 / 95,488 | 598 / 409 |
+| On | Off | 809 / 721 | 609 / 583 | 684 / 625 | 64,588 / 50,278 | 953 / 588 |
+| On | On | 742 / 774 | 600 / 645 | 607 / 667 | 62,564 / 55,234 | 743 / 626 |
+| Off | On | 741 / 720 | 630 / 568 | 1,106 / 1,103 | 129,881 / 106,991 | 688 / 455 |
+
+Across 1,152 timed calls the ordered candidates agreed for each query,
+the top 20 page lists matched the full run and every hit passed the
+eligibility check. Sampling has no effect in the code when refill is off.
+The spread between those controls illustrates run variability. The
+observed drop in cgroup memory ranged from 1,148 to 1,528 MiB.
+
+After reclaim, all four runs with refill used fewer read operations and
+had lower p95 than any run without it. The byte counts show the cost of
+reading wider ranges. First-pass results overlapped, and the comparison
+did not establish a consistent advantage for sampling. These results
+apply to restarted containers on the retained shared index. The original
+3,876 ms first-pass p95 remains the result for the uninterrupted migration.
