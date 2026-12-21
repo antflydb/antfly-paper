@@ -1,3 +1,4 @@
+import hashlib
 import json
 import tempfile
 import unittest
@@ -7,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import compare
+from dense_passage_groups import eligible_counts, group_latency
 from engines import Antfly, ApiKey, TenantTables
 from postcutover_effort import EFFORTS, run_diagnostic, select, split
 
@@ -30,6 +32,19 @@ def workload():
 
 
 class TestPostCutover(unittest.TestCase):
+    def test_eligible_rows_counted_once_per_view(self):
+        shards = {hashlib.sha256(b"d.pdf").hexdigest(): {"chunks": 3, "b_rows": 9}}
+        counts = eligible_counts(
+            [{"id": 1}], {1: {"eligible": ["d.pdf", "d.pdf"]}}, shards
+        )
+        self.assertEqual(counts, [3])
+        result = group_latency([3, 3, 1], [1, 4, 2], 9)
+        self.assertEqual(result[3]["p95_ms"], 4)
+        self.assertEqual(result[3]["tail_count"], 1)
+        self.assertEqual(result[1]["tail_count"], 0)
+        with self.assertRaises(ValueError):
+            group_latency(counts, [0, 1], 9)
+
     @patch.dict("os.environ", {"ARCHIVE_ANTFLY_AUTH": "mock"})
     def test_physical_partition_keeps_rows_batch_width_and_reader_policies(self):
         parts = TenantTables("http://localhost", "b", "write", access="api_key")

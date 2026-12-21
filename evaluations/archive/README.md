@@ -406,6 +406,12 @@ counters include background activity. The difference between the two arms
 estimates incremental projection cost and cannot attribute all primary-store
 reads to projection. Keep the raw profiles on the benchmark machine.
 
+Use `python3 dense_passage_groups.py --corpus "$CORPUS" --workload "$WORKLOAD" --rankings "$RANKINGS"`
+on that host to compare the complete dense passes by eligible passage count.
+This sums each eligible document's chunks once within the query tenant.
+The denominator is the total row count across all tenant views. The tail
+count includes queries at or above the overall p95 for that pass.
+
 For a separate physical-layout comparison, add `--antfly-tenant-tables`
 to a fresh Antfly run. Generation A stays shared. Generation B uses three
 one-shard tables, one per benchmark tenant. The client batches 128 rows
