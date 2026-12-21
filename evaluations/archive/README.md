@@ -369,6 +369,8 @@ python3 matched_passage_report.py "$OUT/full"
 
 ### Dense search effort after cutover
 
+See the [matched full-corpus dense comparison](observations/officeqa-dense-cutover.md) for first-pass and repeat measurements.
+
 For a separate Antfly diagnostic, use a fresh output directory and add
 `--engine antfly --postcutover-effort` to the full run. The runner first
 records the usual migration, cutover, search and restart results with the
