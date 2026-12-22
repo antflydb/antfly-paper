@@ -148,6 +148,52 @@ did not establish a consistent advantage for sampling. These results
 apply to restarted containers on the retained shared index. The original
 3,876 ms first-pass p95 remains the result for the uninterrupted migration.
 
+## Full migrations with tenant tables and posting refill
+
+We repeated the migration twice. The first repeat gave each tenant a
+separate replacement table on `eb990cbed9`. The second used a shared
+replacement table on `2b867dea36` with posting refill and idle cache
+reclamation enabled. Both retained the 256 MiB hot posting budget and
+default search effort of 0.50. Each column represents one independent
+build of all 3,901,463 passages under the same resource limits.
+
+| Metric | Shared control | Tenant tables | Shared with refill and reclamation |
+| --- | ---: | ---: | ---: |
+| Ready from first replacement write (s) | 4,200.50 | 5,167.30 | 4,788.68 |
+| Ready after last write (s) | 29.04 | 7.27 | 6.61 |
+| Write p95 / max (ms) | 241 / 1,463 | 279 / 47,700 | 286 / 2,189 |
+| Scheduled reads completed | 8,401 | 10,335 | 9,578 |
+| Active-index p95 / p99 during replacement (ms) | 158 / 353 | 224 / 445 | 164 / 375 |
+| First lexical p95 (ms) | 286 | 144 | 173 |
+| First dense p50 / p95 / p99 (ms) | 1,296 / 3,876 / 5,209 | 1,497 / 2,298 / 2,699 | 990 / 1,521 / 2,352 |
+| First hybrid p95 (ms) | 1,806 | 2,206 | 1,618 |
+| Lexical recall@20 | 13.82% | 13.82% | 13.69% |
+| Dense recall@20 | 26.09% | 26.71% | 26.72% |
+| Hybrid recall@20 | 28.32% | 29.59% | 29.39% |
+| Both recovery probes verified (s) | 10.14 | 12.73 | 13.11 |
+
+All scheduled reads completed with eligible, nonempty results. All three
+filtered passes per run covered 408 variants with zero ineligible hits.
+Both recovery probes preserved their ordered pages. With refill and
+reclamation, first-pass dense p95 fell 61% relative to the shared control
+and remained above PostgreSQL's 795 ms. Time to readiness increased 14%.
+These runs changed both the build and the configuration, so the differences
+cannot be attributed to one switch.
+
+For the shared repeat we set `ANTFLY_EXPERIMENT_REFILL_EVICTED_POSTINGS=1`,
+`ANTFLY_EXPERIMENT_SAMPLE_POSTING_RESIDENCY=0` and
+`ANTFLY_EXPERIMENT_POST_INGEST_RECLAIM=1`. The first dense pass took 440 s.
+Its 21 cgroup samples covered 404 s. Anonymous memory rose from 4.96 to
+5.07 GiB and peaked at 5.08 GiB. The cgroup recorded 787,820 major faults
+and 2,082,840 file refaults over that interval. The server logs contained
+no per-cache memory samples, so the amount released by each cache is unknown.
+
+After restart, the shared repeat returned the same 408 ordered page lists
+on each of three passes. Dense p95 was 1,180, 884 and 593 ms, respectively.
+In a subsequent warm serial sweep, effort 0.46 gave 24.85% recall@20 at
+755 ms p95, versus 26.72% at 720 ms for 0.50. These measurements concern
+the same retained index and do not replace first-pass timings.
+
 ## Reproducing the first-pass measurements
 
 Run the full matched driver with `--engine antfly --memory-timeline`.
@@ -201,3 +247,34 @@ for aggregate results. Compare p50, p95, p99, peak latency, cgroup reads
 and bytes for the first and repeat passes separately in both run orders.
 These restarted processes cannot establish performance immediately after
 ingestion in the original serving process.
+
+### Retained results on `5183026dff`
+
+We verified the archive of the shared `2b867dea36` build against the
+stopped database, then reused the original volume for all four runs.
+Each row covers one pass of 408 timed searches. Bytes are decimal GB.
+
+| Run | Ordinal ranges | Pass | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) | Device reads | GB read |
+| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | Off | First | 638 | 846 | 1,697 | 3,476 | 382,345 | 4.576 |
+| 1 | Off | Repeat | 529 | 615 | 660 | 1,678 | 100,827 | 1.553 |
+| 2 | On | First | 561 | 721 | 899 | 1,362 | 270,477 | 3.169 |
+| 2 | On | Repeat | 596 | 649 | 665 | 915 | 117,517 | 1.663 |
+| 3 | On | First | 620 | 709 | 891 | 3,577 | 290,246 | 3.270 |
+| 3 | On | Repeat | 593 | 660 | 775 | 862 | 52,684 | 0.822 |
+| 4 | Off | First | 788 | 1,034 | 1,269 | 1,757 | 554,503 | 5.272 |
+| 4 | Off | Repeat | 767 | 1,396 | 1,470 | 4,058 | 782,657 | 6.614 |
+
+All 3,264 timed searches and 96 profile probes passed the eligibility,
+ordered candidate and original page checks. Each probe used the snapshot
+route and reported the time spent resolving ordinals. The p95 of those
+times was 589, 532, 604 and 736 ms in run order.
+
+Both enabled first passes used fewer reads and had lower p95 than either
+control. Repeat results were mixed. In the first pair, enabling ranges
+increased repeat p95 by 5.5%. The final control repeat recorded 634,662
+major faults and 1,491,706 file refaults, compared with 34,033 and 362,005
+in the first control repeat. The final repeat also started with 2,966 MiB
+of file cache versus 4,310 MiB in the first repeat. The cause of that
+variation remains unresolved. Two runs per setting give limited evidence
+about steady-state performance.
