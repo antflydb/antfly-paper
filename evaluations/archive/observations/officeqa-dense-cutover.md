@@ -278,3 +278,79 @@ in the first control repeat. The final repeat also started with 2,966 MiB
 of file cache versus 4,310 MiB in the first repeat. The cause of that
 variation remains unresolved. Two runs per setting give limited evidence
 about steady-state performance.
+
+## Combined defaults on `9db5685bb0`
+
+The v0.3.x trial used a fresh shared four-bit index and the same matched
+VM, input, schedule and 256 MiB hot posting budget. We checked the running
+image against the stripped ReleaseFast build. The environment omitted
+`ANTFLY_EXPERIMENT_POST_INGEST_RECLAIM`,
+`ANTFLY_EXPERIMENT_REFILL_EVICTED_POSTINGS`,
+`ANTFLY_EXPERIMENT_SNAPSHOT_ORDINAL_RANGES` and
+`ANTFLY_EXPERIMENT_SAMPLE_POSTING_RESIDENCY`. The first three default to
+enabled on this Linux build. Sampling defaults to disabled.
+
+The final write completed at 5,114.03 s. Both replacement indexes reached
+3,901,463 rows at 5,127.02 s, or 761 rows/s through readiness. All 10,255
+scheduled reads completed with eligible, nonempty results. Across baseline
+and migration through cutover, the container issued 21,059,256 reads
+(152.56 GB) and 427,063 writes (128.17 GB) on the capped device.
+
+| Operation | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) | Recall@20 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Replacement batch write | 132 | 292 | 409 | 2,718 | — |
+| Scheduled active read | 63 | 157 | 457 | 1,156 | — |
+| First lexical pass | 130 | 216 | 275 | 2,145 | 13.69% |
+| First dense pass | 1,129 | 1,901 | 2,209 | 5,413 | 26.16% |
+| First hybrid pass | 923 | 1,050 | 1,167 | 8,313 | 28.28% |
+
+Each scored pass covered 408 variants with zero ineligible hits. Dense
+p95 exceeded the PostgreSQL measurement of 795 ms. The first dense pass
+took 482 s. Its 23 memory samples covered 443 s, with 5.29 GiB peak
+anonymous memory, 1,188,401 major faults and 2,468,275 file refaults.
+Initial dense p95 and major fault counts were higher than on `2b867dea36`.
+The underlying code and independently built index changed between runs.
+
+Dense recall changed by −0.56 percentage points from `2b867dea36`
+(95% interval −2.71 to +1.49), and by +0.07 points from `eb990cbed9`
+(−2.04 to +2.19). We drew 5,000 paired bootstrap samples of the 90
+questions with replacement using Python's `random.Random(20261222)`,
+retaining each question's variants and weighting all variants equally.
+These intervals describe variation across questions in the measured runs.
+
+Recovery verified both index counts and both ordered page probes by
+10.75 s. Three repeated dense passes at the default effort matched all
+408 original page lists on each pass. Their p95 latencies were 1,002,
+901 and 998 ms. The 593 ms third pass from the earlier run did not recur.
+
+### Ordinal ranges on the same build and index
+
+After archiving the completed database and verifying it against the stopped
+volume, we ran the retained comparison on that volume with the same
+`9db5685bb0` image. Runs 1 and 4 set only
+`ANTFLY_EXPERIMENT_SNAPSHOT_ORDINAL_RANGES=0` among the four switches
+listed above. Runs 2 and 3 left all four unset. The posting preparation,
+408 variants, tenant credentials, projection and order checks were the
+same as in the earlier retained comparison. We started a fresh process for
+each run. The repeat used that same process.
+
+| Run | Ordinal ranges | Pass | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) | Device reads | GB read |
+| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | Off | First | 884 | 1,038.4 | 1,994 | 5,446 | 357,128 | 4.363 |
+| 1 | Off | Repeat | 850 | 1,016.4 | 2,248 | 4,544 | 189,759 | 2.298 |
+| 2 | Default | First | 710 | 897.6 | 961 | 1,314 | 328,269 | 3.567 |
+| 2 | Default | Repeat | 607 | 684.0 | 850 | 962 | 127,256 | 1.541 |
+| 3 | Default | First | 627 | 795.4 | 876 | 3,105 | 349,988 | 4.174 |
+| 3 | Default | Repeat | 659 | 753.1 | 844 | 992 | 110,211 | 1.559 |
+| 4 | Off | First | 700 | 829.8 | 907 | 3,594 | 393,677 | 4.538 |
+| 4 | Off | Repeat | 715 | 861.1 | 992 | 2,320 | 224,915 | 3.129 |
+
+The default used fewer reads and bytes and had lower p95 in both adjacent
+pairs on both passes. First-pass p95 fell 13.6% in the first pair and 4.1%
+in the second. The absolute first-pass latencies overlapped across runs.
+All 3,264 timed searches and 96 profile probes returned the same ordered
+candidates and eligible pages. Each profile reported the snapshot route.
+The p95 time resolving ordinals for the 24 probes per run was 838, 529,
+527 and 654 ms in run order. These four runs support using bounded range
+reads on this retained index. They do not isolate the contribution of
+range reads to the first dense pass immediately after ingestion.
