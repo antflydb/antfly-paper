@@ -21,6 +21,7 @@ from postcutover_effort import percentile
 
 _FORWARD = ((False, False), (True, False), (True, True), (False, True))
 ARMS = _FORWARD + _FORWARD[::-1]
+ORDINAL_ARMS = (False, True, True, False)
 
 
 def summarize(out):
@@ -84,14 +85,25 @@ def snapshot(container):
     }
 
 
-def flags(refill, sample):
+def flags(refill, sample, ordinal=None):
     # Sampling alone is the negative control. The reader gates sampling on refill.
-    return [
+    args = [
         "-e",
         f"ANTFLY_EXPERIMENT_REFILL_EVICTED_POSTINGS={int(refill)}",
         "-e",
         f"ANTFLY_EXPERIMENT_SAMPLE_POSTING_RESIDENCY={int(sample)}",
     ]
+
+    if ordinal is not None:
+        args.extend(
+            [
+                "-e",
+                "ANTFLY_EXPERIMENT_POST_INGEST_RECLAIM=1",
+                "-e",
+                f"ANTFLY_EXPERIMENT_SNAPSHOT_ORDINAL_RANGES={int(ordinal)}",
+            ]
+        )
+    return args
 
 
 def check_response(q, hits, gold, expected):
@@ -149,7 +161,7 @@ def open_subject(container, readers, queries):
     return db
 
 
-def wave(db, container, queries, gold, expected, reference):
+def wave(db, container, queries, gold, expected, reference, *, samples=None):
     start = snapshot(container)
     before = counters(container)
     durations = []
@@ -161,10 +173,13 @@ def wave(db, container, queries, gold, expected, reference):
         if reference.setdefault(q["id"], hits) != hits:
             raise ValueError("ordered candidate mismatch")
     delta = difference(before, counters(container))
+    if samples is not None:
+        publish(samples, durations)
     return dict(
         count=len(durations),
         p50_ms=percentile(durations, 0.50),
         p95_ms=percentile(durations, 0.95),
+        p99_ms=percentile(durations, 0.99),
         max_ms=max(durations),
         seconds=sum(durations) / 1000,
         io=delta,
@@ -189,6 +204,96 @@ def stats(port):
     return kept
 
 
+def ordinal_profiles(db, queries, gold, expected, reference):
+    """Probe the same 24 positions outside the timed passes."""
+    snapshots = 0
+    ms = []
+    for q in queries[::17]:
+        response = db.query(q, q["b"], "dense", 100, profile=True)
+        hits = [(h["_id"], h["_source"]["page"]) for h in response["hits"]["hits"]]
+        check_response(q, hits, gold, expected)
+        if hits != reference[q["id"]]:
+            raise ValueError("profile changed candidate order")
+        profile = response.get("profile", {}).get("dense_search", {})
+        snapshots += profile.get("search_route") in (
+            "hbc_snapshot",
+            "hbc_snapshot_native",
+        )
+        ns = profile.get("constraint_ordinals_ns")
+        if type(ns) is int and ns >= 0:
+            ms.append(ns / 1e6)
+    return dict(
+        probes=len(queries[::17]),
+        snapshot_routes=snapshots,
+        reported=len(ms),
+        ordinal_p95_ms=percentile(ms, 0.95) if ms else None,
+    )
+
+
+def summarize_ordinals(out):
+    """Fail closed on incomplete runs, reordered arms or mismatched settings."""
+
+    def read(name):
+        return json.loads((out / name).read_text())
+
+    if read("phase.json") != dict(phase="complete", arms=len(ORDINAL_ARMS)):
+        raise ValueError("incomplete ordinal comparison")
+    runs = []
+    for i, enabled in enumerate(ORDINAL_ARMS):
+        result = read(f"{i}.json")
+        if (
+            result["arm"] != i
+            or result["ordinal"] is not enabled
+            or result["refill"] is not True
+            or result["sample"] is not False
+        ):
+            raise ValueError("ordinal configuration mismatch")
+        phases = {}
+        for name in ("first", "repeat"):
+            row = result[name]
+            times = read(f"{i}-{name}-ms.json")
+            if (
+                row["count"] != 408
+                or len(times) != 408
+                or not all(0 < t < math.inf for t in times)
+                or any(
+                    percentile(times, k / 100) != row[f"p{k}_ms"] for k in (50, 95, 99)
+                )
+                or max(times) != row["max_ms"]
+            ):
+                raise ValueError("incomplete ordinal pass")
+            phases[name] = dict(
+                p50_ms=row["p50_ms"],
+                p95_ms=row["p95_ms"],
+                p99_ms=row["p99_ms"],
+                max_ms=row["max_ms"],
+                reads=row["io"]["read_ops"],
+                read_bytes=row["io"]["read_bytes"],
+            )
+        diag = result["diagnostic"]
+        if diag["probes"] != 24 or not (
+            0 <= diag["snapshot_routes"] <= 24 and 0 <= diag["reported"] <= 24
+        ):
+            raise ValueError("incomplete profile probes")
+        runs.append(
+            dict(
+                arm=i,
+                ordinal=enabled,
+                phases=phases,
+                diagnostic={
+                    key: diag[key]
+                    for key in (
+                        "probes",
+                        "snapshot_routes",
+                        "reported",
+                        "ordinal_p95_ms",
+                    )
+                },
+            )
+        )
+    return dict(queries_per_pass=408, runs=runs)
+
+
 def compare(
     corpus,
     workload,
@@ -202,7 +307,12 @@ def compare(
     limit=48,
     *,
     pressure=None,
+    ordinal_ab=False,
 ):
+    if ordinal_ab and (limit != 408 or pressure is not None):
+        raise ValueError(
+            "ordinal comparison requires both full passes without artificial pressure"
+        )
     if not re.fullmatch("[a-f0-9]{64}", volume) or not re.fullmatch(
         "sha256:[a-f0-9]{64}", image
     ):
@@ -234,7 +344,12 @@ def compare(
     queries = [all_queries[i] for i in indices]
     readers, reference = {}, {}
     out.mkdir()
-    for ix, (refill, sample) in enumerate(ARMS):
+    arms = (
+        [(True, False, flag) for flag in ORDINAL_ARMS]
+        if ordinal_ab
+        else [(a, b, None) for a, b in ARMS]
+    )
+    for ix, (refill, sample, ordinal) in enumerate(arms):
         if docker("ps", "-q"):
             raise ValueError("guest busy")
         preparation = prepare(volume)
@@ -257,7 +372,7 @@ def compare(
             "ANTFLY_EXPERIMENT_HOT_POSTING_MIB=256",
             "-e",
             "ANTFLY_EXPERIMENT_DENSE_REPLAY_SUBTREES=1",
-            *flags(refill, sample),
+            *flags(refill, sample, ordinal),
             image,
             "standalone",
             "--host",
@@ -288,6 +403,8 @@ def compare(
             result = dict(
                 arm=ix, refill=refill, sample=sample, startup=time.monotonic() - t
             )
+            if ordinal_ab:
+                result["ordinal"] = ordinal
             result["preparation"] = preparation
             phases = ["first", "repeat"]
             if pressure is not None:
@@ -296,8 +413,21 @@ def compare(
                 if phase == "after_reclaim":
                     result["pressure"] = pressure(cid)
                 publish(out / "phase.json", dict(arm=ix, phase=phase))
-                result[phase] = wave(db, cid, queries, gold, expected, reference)
+                result[phase] = wave(
+                    db,
+                    cid,
+                    queries,
+                    gold,
+                    expected,
+                    reference,
+                    samples=out / f"{ix}-{phase}-ms.json" if ordinal_ab else None,
+                )
                 publish(out / (str(ix) + ".json"), result)
+            if ordinal_ab:
+                publish(out / "phase.json", dict(arm=ix, phase="profile"))
+                result["diagnostic"] = ordinal_profiles(
+                    db, queries, gold, expected, reference
+                )
             port = docker("port", cid, "4200/tcp").splitlines()[0]
             result["stats"] = stats(port)
         finally:
@@ -306,4 +436,4 @@ def compare(
                 raise RuntimeError("unclean stop")
             docker("rm", cid)
         publish(out / (str(ix) + ".json"), result)
-    publish(out / "phase.json", dict(phase="complete", arms=len(ARMS)))
+    publish(out / "phase.json", dict(phase="complete", arms=len(arms)))

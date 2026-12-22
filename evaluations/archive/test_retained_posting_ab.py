@@ -68,3 +68,100 @@ class TestRetainedPosting(unittest.TestCase):
                 last.write_text(json.dumps(dict(rec, **change)))
                 with self.assertRaises(ValueError):
                     summarize(root)
+
+    def test_ordinal_pair_uses_one_binary_and_only_changes_one_flag(self):
+        from unittest.mock import Mock, patch
+
+        import retained_posting_ab as ab
+
+        normal, enabled = [ab.flags(True, False, a) for a in (False, True)]
+        self.assertEqual(normal[:-1], enabled[:-1])
+        self.assertEqual(normal[-1], "ANTFLY_EXPERIMENT_SNAPSHOT_ORDINAL_RANGES=0")
+        self.assertEqual(enabled[-1], "ANTFLY_EXPERIMENT_SNAPSHOT_ORDINAL_RANGES=1")
+        self.assertNotIn(normal[-1], ab.flags(True, False))
+        queries = [
+            dict(id=str(i), phase="after-schema-change", b=[1, 2]) for i in range(408)
+        ]
+        expected = {q["id"]: ["paper#page=9"] for q in queries}
+        gold = {k: dict(eligible=["paper"]) for k in expected}
+        db = Mock()
+        db.search.return_value = [("one", "paper#page=9")]
+        db.query.return_value = dict(
+            hits=dict(hits=[{"_id": "one", "_source": {"page": "paper#page=9"}}]),
+            profile=dict(
+                dense_search=dict(
+                    search_route="hbc_snapshot", constraint_ordinals_ns=2_000_000
+                )
+            ),
+        )
+        image = "sha256:" + "b" * 64
+        switches = []
+
+        def docker(*args):
+            if args[0] == "run":
+                self.assertIn(image, args)
+                switches.extend(
+                    [
+                        x[-1]
+                        for x in args
+                        if x.startswith("ANTFLY_EXPERIMENT_SNAPSHOT_ORDINAL_RANGES=")
+                    ]
+                )
+                return "cid"
+            if args[0] == "inspect":
+                return image if args[2] == "{{.Image}}" else "0"
+            if args[0] == "port":
+                return "127.0.0.1:4200"
+            if args[0] == "exec":
+                return "1:0 riops=6000"
+            return ""
+
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(ab, "docker", side_effect=docker),
+            patch.object(ab, "open_subject", return_value=db),
+            patch.object(ab, "stats", return_value={}),
+            patch.object(ab, "counters", return_value={}),
+            patch.object(
+                ab, "difference", return_value=dict(read_ops=9, read_bytes=100)
+            ),
+            patch.object(ab, "snapshot", return_value={}),
+            patch.object(ab.time, "monotonic", side_effect=range(10000)),
+        ):
+            root = Path(folder)
+            for name, obj in (
+                ("queries.json", queries),
+                ("judgments.json", gold),
+                ("b-after-schema-change-dense.json", expected),
+            ):
+                (root / name).write_text(json.dumps(obj))
+            out = root / "output"
+            ab.compare(
+                root,
+                root,
+                root,
+                "c" * 64,
+                image,
+                "/dev/vdb",
+                6000,
+                out,
+                lambda v: {},
+                limit=408,
+                ordinal_ab=True,
+            )
+            self.assertEqual(switches, list("0110"))
+            info = ab.summarize_ordinals(out)
+            self.assertEqual(len(info["runs"]), 4)
+            self.assertEqual(db.search.call_count, 4 * (1 + 2 * 408))
+            self.assertEqual(db.query.call_count, 4 * 24)
+            self.assertEqual(info["runs"][0]["diagnostic"]["ordinal_p95_ms"], 2)
+            self.assertNotIn("paper#page", json.dumps(info))
+            p = out / "2.json"
+            original = json.loads(p.read_text())
+            p.write_text(json.dumps(dict(original, ordinal=False)))
+            with self.assertRaises(ValueError):
+                ab.summarize_ordinals(out)
+            p.write_text(json.dumps(original))
+            (out / "2-repeat-ms.json").write_text("[]")
+            with self.assertRaises(ValueError):
+                ab.summarize_ordinals(out)

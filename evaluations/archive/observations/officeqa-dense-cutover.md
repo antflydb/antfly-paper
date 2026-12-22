@@ -171,3 +171,33 @@ decreasing cumulative counters. Fault and refault counts cover the
 sampled portion of the pass for the whole cgroup. They include any
 concurrent maintenance. File cache and anonymous bytes describe residency,
 and neither counter identifies the owner of an allocation.
+
+## Retained ordinal comparison
+
+Run `retained_posting_ab.compare` on the private host with
+`ordinal_ab=True`, `limit=408`, and no artificial pressure callback.
+Use a verified backup of the completed shared database, a disposable
+retained volume, the original frozen inputs and the 408 filtered
+rankings from that same build. Supply the same posting preparation
+callback as in the refill experiment. The driver omits search effort,
+uses tenant API keys and restricts each candidate to the authorized
+documents. Keep the original credentials and all sample files private.
+
+Use a single pinned image with support for
+`ANTFLY_EXPERIMENT_SNAPSHOT_ORDINAL_RANGES`. Run with the switch off,
+on, on and off, with one process at a time. Posting refill and idle
+reclamation stay enabled in every arm. Residency sampling stays off.
+Each arm checks coverage and one probe before timing two passes over
+the same 408 variants in order. The driver checks the ordered candidate
+IDs and pages against the first pass and the top 20 distinct pages
+against the original filtered ranking. Keeping both checks distinguishes
+identical page recall from identical ordered candidates.
+
+After timing, 24 profiled requests per arm record the snapshot route
+count and ordinal lookup time when available. A snapshot route alone
+does not prove a batch used a range scan. Use
+`retained_posting_ab.summarize_ordinals` on the completed output directory
+for aggregate results. Compare p50, p95, p99, peak latency, cgroup reads
+and bytes for the first and repeat passes separately in both run orders.
+These restarted processes cannot establish performance immediately after
+ingestion in the original serving process.
