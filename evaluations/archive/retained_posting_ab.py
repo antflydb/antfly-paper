@@ -8,6 +8,7 @@ pass credentials on the command line or store them in reports.
 import json
 import math
 import os
+import random
 import re
 import subprocess
 import time
@@ -17,13 +18,85 @@ from urllib.request import urlopen
 from engines import Antfly, call
 from lifecycle import counters, difference
 from native_documents import publish
-from postcutover_effort import percentile
+from postcutover_effort import percentile, question_key
 
 _FORWARD = ((False, False), (True, False), (True, True), (False, True))
 ARMS = _FORWARD + _FORWARD[::-1]
 ORDINAL_ARMS = (False, True, True, False)
 # Finish on windows so the optional effort diagnostic runs after all timings.
 WINDOW_ARMS = (True, False, False, True)
+
+# Hold the frozen inputs and foreground workload constant. The small sweep
+# selects a candidate. Only the separate full comparison repeats both arms.
+IDENTITY_ARMS = {
+    "control": {},
+    "windows": {"SNAPSHOT_ORDINAL_WINDOWS": 1},
+    "expanded": {"SNAPSHOT_ORDINAL_WINDOWS": 1, "ORDINAL_EXPAND": 1},
+    "two-way": {"SNAPSHOT_ORDINAL_WINDOWS": 1, "ORDINAL_TWO_WAY": 1},
+    "compact64": {"SNAPSHOT_ORDINAL_WINDOWS": 1, "ORDINAL_MIB": 64},
+    "compact128": {"SNAPSHOT_ORDINAL_WINDOWS": 1, "ORDINAL_MIB": 128},
+}
+_PARTIAL = dict(IDENTITY_ARMS["expanded"], ORDINAL_PARTIAL=1)
+IDENTITY_ARMS.update(
+    {
+        "partial": _PARTIAL,
+        "partial64": dict(_PARTIAL, ORDINAL_MIB=64),
+        "partial128": dict(_PARTIAL, ORDINAL_MIB=128),
+        "shift": dict(_PARTIAL, ORDINAL_MIB=64, LSM_RELEASE_MIB=128),
+        "shift-posting": dict(
+            _PARTIAL, ORDINAL_MIB=64, LSM_RELEASE_MIB=128, HOT_POSTING_MIB=320
+        ),
+    }
+)
+
+# The short screen may not fill the LSM cache. Change one setting at a
+# time on all 408 requests, holding partial fills off throughout. These
+# unreplicated runs do not qualify for the paired latency calculation.
+_LARGER = dict(IDENTITY_ARMS["expanded"], ORDINAL_MIB=64)
+_SHIFTED = dict(_LARGER, LSM_RELEASE_MIB=128)
+MEMORY_ARMS = {
+    "expanded64": _LARGER,
+    "expanded64-shift": _SHIFTED,
+    "expanded64-posting": dict(_SHIFTED, HOT_POSTING_MIB=320),
+}
+# Keep the lower threshold and the original 32 MiB ceiling fixed. The
+# compact-page two-way screen never reached the aligned lookup path.
+OVERLAP_ARMS = {
+    "partial": _PARTIAL,
+    "expanded-two-way": dict(IDENTITY_ARMS["expanded"], ORDINAL_TWO_WAY=1),
+    "partial-two-way": dict(_PARTIAL, ORDINAL_TWO_WAY=1),
+}
+
+
+def identity_controls(names, limit):
+    for series in (MEMORY_ARMS, OVERLAP_ARMS):
+        if limit == 408 and names and list(names) == list(series):
+            return [
+                dict({"HOT_POSTING_MIB": 256}, **options) for options in series.values()
+            ]
+    if (
+        not names
+        or any(name not in IDENTITY_ARMS for name in names)
+        or limit not in (96, 408)
+    ):
+        raise ValueError("invalid identity comparison")
+    if limit == 408 and (
+        len(names) != 4
+        or names[0] != "control"
+        or names[3] != "control"
+        or names[1] != names[2]
+        or names[1] == "control"
+    ):
+        raise ValueError("expected two matched pairs")
+    return [dict({"HOT_POSTING_MIB": 256}, **IDENTITY_ARMS[name]) for name in names]
+
+
+def identity_flags(options):
+    return [
+        item
+        for key, value in options.items()
+        for item in ("-e", f"ANTFLY_EXPERIMENT_{key}={value}")
+    ]
 
 
 def summarize(out):
@@ -210,12 +283,16 @@ def stats(port):
     return kept
 
 
-def ordinal_profiles(db, queries, gold, expected, reference):
+def ordinal_profiles(db, queries, gold, expected, reference, step=17):
     """Probe the same 24 positions outside the timed passes."""
     snapshots = 0
     reported = lookups = cache_hits = 0
+    windows = partial = detailed = 0
+    # One request can resolve multiple selections. Attribute a hit to a
+    # representation only if all its lookups used the same representation.
+    routes = {}
     ms = []
-    for q in queries[::17]:
+    for q in queries[::step]:
         response = db.query(q, q["b"], "dense", 100, profile=True)
         hits = [(h["_id"], h["_source"]["page"]) for h in response["hits"]["hits"]]
         check_response(q, hits, gold, expected)
@@ -237,12 +314,40 @@ def ordinal_profiles(db, queries, gold, expected, reference):
             reported += 1
             lookups += total
             cache_hits += hits
+            win = profile.get("ordinal_window_lookups")
+            part = profile.get("ordinal_partial_hits")
+            if win is not None or part is not None:
+                if (
+                    type(win) is not int
+                    or type(part) is not int
+                    or not 0 <= part <= win <= total
+                    or part > hits
+                ):
+                    raise ValueError("invalid window counters")
+                detailed += 1
+                windows += win
+                partial += part
+                if total:
+                    route = (
+                        "compact" if not win else "aligned" if win == total else "mixed"
+                    )
+                    counts = routes.setdefault(
+                        route, dict(probes=0, lookups=0, hits=0, partial=0)
+                    )
+                    counts["probes"] += 1
+                    counts["lookups"] += total
+                    counts["hits"] += hits
+                    counts["partial"] += part
         ns = profile.get("constraint_ordinals_ns")
         if type(ns) is int and ns >= 0:
             ms.append(ns / 1e6)
     return dict(
-        probes=len(queries[::17]),
+        probes=len(queries[::step]),
         counter_probes=reported,
+        detailed_probes=detailed,
+        mapping_routes=routes,
+        window_lookups=windows,
+        partial_hits=partial,
         ordinal_lookups=lookups,
         ordinal_cache_hits=cache_hits,
         snapshot_routes=snapshots,
@@ -347,7 +452,13 @@ def compare(
     ordinal_ab=False,
     window_ab=False,
     check_effort=False,
+    identity_arms=None,
 ):
+    controls = None
+    if identity_arms is not None:
+        if check_effort or pressure is not None or window_ab or ordinal_ab:
+            raise ValueError("independent identity experiment required")
+        controls = identity_controls(identity_arms, limit)
     if check_effort and not window_ab:
         raise ValueError("effort check requires the final windows arm")
     if window_ab:
@@ -394,6 +505,8 @@ def compare(
         if ordinal_ab
         else [(a, b, None) for a, b in ARMS]
     )
+    if controls is not None:
+        arms = [(True, False, True)] * len(controls)
     for ix, (refill, sample, ordinal) in enumerate(arms):
         if docker("ps", "-q"):
             raise ValueError("guest busy")
@@ -414,11 +527,14 @@ def compare(
             "127.0.0.1::4200",
             "--mount",
             "type=volume,src=" + volume + ",dst=/antflydb",
-            "-e",
-            "ANTFLY_EXPERIMENT_HOT_POSTING_MIB=256",
+            *(
+                identity_flags(controls[ix])
+                if controls
+                else ["-e", "ANTFLY_EXPERIMENT_HOT_POSTING_MIB=256"]
+            ),
             "-e",
             "ANTFLY_EXPERIMENT_DENSE_REPLAY_SUBTREES=1",
-            *flags(refill, sample, ordinal, windows),
+            *([] if controls else flags(refill, sample, ordinal, windows)),
             image,
             "standalone",
             "--host",
@@ -453,6 +569,9 @@ def compare(
                 result["ordinal"] = ordinal
                 if window_ab:
                     result["windows"] = windows
+            if controls:
+                result["config"] = identity_arms[ix]
+                result["settings"] = controls[ix]
             result["preparation"] = preparation
             phases = ["first", "repeat"]
             if pressure is not None:
@@ -468,13 +587,15 @@ def compare(
                     gold,
                     expected,
                     reference,
-                    samples=out / f"{ix}-{phase}-ms.json" if ordinal_ab else None,
+                    samples=out / f"{ix}-{phase}-ms.json"
+                    if ordinal_ab or controls
+                    else None,
                 )
                 publish(out / (str(ix) + ".json"), result)
-            if ordinal_ab:
+            if ordinal_ab or controls:
                 publish(out / "phase.json", dict(arm=ix, phase="profile"))
                 result["diagnostic"] = ordinal_profiles(
-                    db, queries, gold, expected, reference
+                    db, queries, gold, expected, reference, len(queries) // 24
                 )
             port = docker("port", cid, "4200/tcp").splitlines()[0]
             result["stats"] = stats(port)
@@ -511,4 +632,126 @@ def check_window_effort(db, queries, gold, expected, container, out):
             candidate=aggregate(rows[46]),
             paired=paired(queries, rows[50], rows[46]),
         ),
+    )
+
+
+def summarize_identity(out, names, limit):
+    def read(name):
+        return json.loads((out / name).read_text())
+
+    controls = identity_controls(names, limit)
+    if read("phase.json") != dict(phase="complete", arms=len(names)):
+        raise ValueError("incomplete identity run")
+    rows = []
+    for index, config in enumerate(names):
+        record = read(f"{index}.json")
+        if (
+            record["arm"] != index
+            or record["config"] != config
+            or record["settings"] != controls[index]
+        ):
+            raise ValueError("identity setting mismatch")
+        stats = record["diagnostic"]
+        if (
+            any(
+                stats[k] != 24
+                for k in (
+                    "probes",
+                    "detailed_probes",
+                    "counter_probes",
+                    "snapshot_routes",
+                )
+            )
+            or any(
+                type(stats[k]) is not int
+                for k in (
+                    "ordinal_lookups",
+                    "ordinal_cache_hits",
+                    "window_lookups",
+                    "partial_hits",
+                )
+            )
+            or not 0 < stats["ordinal_lookups"]
+            or not 0
+            <= stats["partial_hits"]
+            <= stats["window_lookups"]
+            <= stats["ordinal_lookups"]
+            or not stats["partial_hits"]
+            <= stats["ordinal_cache_hits"]
+            <= stats["ordinal_lookups"]
+        ):
+            raise ValueError("missing or inconsistent snapshot counters")
+        for phase in ("first", "repeat"):
+            samples = read(f"{index}-{phase}-ms.json")
+            report = record[phase]
+            if (
+                len(samples) != limit
+                or report["count"] != limit
+                or not all(0 < t < math.inf for t in samples)
+                or max(samples) != report["max_ms"]
+                or any(
+                    percentile(samples, p / 100) != report[f"p{p}_ms"]
+                    for p in (50, 95, 99)
+                )
+            ):
+                raise ValueError("invalid identity timings")
+        rows.append(
+            dict(
+                config=config,
+                first=record["first"]["p95_ms"],
+                repeat=record["repeat"]["p95_ms"],
+                hits=stats["ordinal_cache_hits"],
+                lookups=stats["ordinal_lookups"],
+                windows=stats["window_lookups"],
+                partial=stats["partial_hits"],
+            )
+        )
+    return dict(queries_per_pass=limit, runs=rows)
+
+
+def paired_latency(out, queries, *, candidate=None, windows=False):
+    """Question-clustered intervals conditional on the four observed runs.
+
+    Supply the same ordered post-change queries as compare(). Return only
+    aggregate ratios. The 96-request screening schedule has no matched pairs.
+    """
+    if len(queries) != 408 or len({q["id"] for q in queries}) != 408:
+        raise ValueError("expected the full frozen schedule")
+    if candidate is not None:
+        if windows:
+            raise ValueError("choose only one comparison")
+        summarize_identity(out, ["control", candidate, candidate, "control"], 408)
+    else:
+        summarize_ordinals(out, windows=windows)
+    enabled = (0, 3) if windows else (1, 2)
+    groups = {}
+    for i, q in enumerate(queries):
+        groups.setdefault(question_key(q), []).append(i)
+    if len(groups) != 90:
+        raise ValueError("unexpected question count")
+    return {
+        phase: _paired_p95(
+            [json.loads((out / f"{i}-{phase}-ms.json").read_text()) for i in range(4)],
+            enabled,
+            list(groups.values()),
+        )
+        for phase in ("first", "repeat")
+    }
+
+
+def _paired_p95(samples, enabled, groups):
+    def change(indices):
+        p95 = [percentile([row[i] for i in indices], 0.95) for row in samples]
+        # Pair adjacent runs in each order. Resample the same questions
+        # across runs, retaining all filter variants of each selected question.
+        return math.sqrt(math.prod(p95[i] / p95[i ^ 1] for i in enabled)) - 1
+
+    rng = random.Random(19)
+    draws = [
+        change([i for group in rng.choices(groups, k=len(groups)) for i in group])
+        for _ in range(3000)
+    ]
+    return dict(
+        change=change(range(len(samples[0]))),
+        ci95=[percentile(draws, p) for p in (0.025, 0.975)],
     )

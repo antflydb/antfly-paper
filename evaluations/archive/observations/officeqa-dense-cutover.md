@@ -354,3 +354,158 @@ The p95 time resolving ordinals for the 24 probes per run was 838, 529,
 527 and 654 ms in run order. These four runs support using bounded range
 reads on this retained index. They do not isolate the contribution of
 range reads to the first dense pass immediately after ingestion.
+
+## Reopened shared index with merged range reads
+
+We reopened the archived four-bit database of 3,901,463 passages on the
+4-vCPU, 8-GiB VM at 6,000 read IOPS. Each run started a fresh process,
+checked index coverage and one dense query, then issued two serial passes
+of the same 408 variants. Each response had to preserve candidate order
+and page projections, satisfy the request's eligibility set and reproduce
+the reference top 20 pages. The first pass includes storage warm-up after
+the startup probe. It cannot establish latency immediately after ingestion.
+
+With v0.3.x `cd8457f071`, runs 1 and 4 disabled snapshot ordinal ranges.
+Runs 2 and 3 used the merged default. We kept the 256 MiB hot posting
+setting and replay configuration fixed. Each row reports a separate run.
+
+| Run | Ranges | First p50 / p95 / p99 (ms) | Repeat p50 / p95 / p99 (ms) | First / repeat device reads |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Off | 735 / 1,018 / 2,499 | 611 / 703 / 817 | 557,568 / 151,483 |
+| 2 | On | 616 / 757 / 1,133 | 575 / 645 / 674 | 377,275 / 108,594 |
+| 3 | On | 590 / 711 / 858 | 615 / 725 / 763 | 338,260 / 86,199 |
+| 4 | Off | 690 / 817 / 1,066 | 644 / 772 / 823 | 385,007 / 153,869 |
+
+Enabling ranges reduced p95 and physical reads in both adjacent pairs on
+each pass. The 24 subsequent probes in each run all used a snapshot. Their
+p95 ordinal resolution times were 581, 499, 586 and 724 ms in run order.
+The merged binary did not report per-request cache hits.
+
+## Sharing verified ordinal mappings between selections
+
+On v0.3.x `bbcb2bde8e`, the second comparison kept ranges enabled and
+changed only `ANTFLY_EXPERIMENT_SNAPSHOT_ORDINAL_WINDOWS`. The window
+cache stores verified ordinal-to-vector mappings for one pinned snapshot
+and index. The filter still determines eligibility on every request.
+Use `compare(..., limit=408, window_ab=True, check_effort=True)` and
+`summarize_ordinals(out, windows=True)` in `retained_posting_ab.py`.
+The order ends with windows enabled so a separate search-effort comparison
+can run in that process after all four timed runs.
+
+| Run | Windows | First p50 / p95 / p99 (ms) | Repeat p50 / p95 / p99 (ms) | First / repeat device reads |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | On | 282 / 787 / 1,266 | 186 / 608 / 639 | 412,866 / 102,975 |
+| 2 | Off | 573 / 719 / 1,273 | 619 / 770 / 981 | 400,019 / 199,529 |
+| 3 | Off | 645 / 749 / 1,021 | 582 / 701 / 780 | 408,096 / 149,134 |
+| 4 | On | 252 / 817 / 1,198 | 105 / 689 / 803 | 386,216 / 93,114 |
+
+Windows reduced repeat device reads by 48% and 38% in the two pairs.
+First-pass reads changed in opposite directions. First-pass p95 rose 9.5%
+and 9.0%, despite lower median latency. Repeat maxima with windows were
+4.32 and 6.74 s, versus 1.10 and 1.16 s with the control. These results
+support keeping windows experimental.
+
+Anonymous resident memory at the end of the repeat pass was 2,875 and
+2,931 MiB with windows, and 3,053 and 2,929 MiB without. The LSM cache
+reported 1,733 MiB used after profiling on every run. These samples do
+not establish how much construction memory survives ingestion.
+
+The 24 profile requests per run asked for 9,281,999 mappings in total per
+run. Window mode reused 5,464,320 and 4,012,544 of them (58.9% and 43.2%).
+Both controls reported zero hits for these probes. The counters do not
+separate compact from aligned pages on this revision. Across both four-run
+comparisons, all 6,528 timed queries and 192 profile probes passed the
+eligibility, projection and ranking checks. Candidate identity was checked
+within each comparison. The page reference was common to both.
+
+For each comparison we paired adjacent runs, divided the enabled p95 by
+the disabled p95 and took the geometric mean of the two ratios. Resampling
+the 90 questions with replacement 3,000 times, keeping all variants and
+the same draw for all four runs, gave the following percentile intervals.
+They describe question mix conditional on these runs. Two pairs cannot
+characterize run-to-run variation across machines or storage states.
+
+| Setting | Pass | Paired p95 change | 95% interval |
+| --- | --- | ---: | ---: |
+| Ranges | First | −19.6% | −36.8% to −16.6% |
+| Ranges | Repeat | −7.3% | −8.4% to −5.0% |
+| Windows | First | +9.3% | +0.7% to +18.2% |
+| Windows | Repeat | −11.9% | −16.4% to −9.2% |
+
+After the last timed window run, we replayed each variant at the default
+effort (0.50) and the previously selected 0.46, rotating request order.
+At 0.50 the dense p95 was 796 ms and citation recall@20 was 26.16%.
+At 0.46 they were 808 ms and 26.41%. All 816 requests returned eligible
+results. The paired 95% intervals spanned zero for both the p95 change
+(−2.5% to +4.7%) and recall difference (−0.86 to +1.59 percentage points).
+The effort comparison does not support changing the default.
+
+## Choosing a representation for overlapping filters
+
+On v0.3.x `7089cf3e6b`, we compared eleven settings on the same reopened
+four-bit index. The Linux binary used ReleaseFast with symbols stripped.
+The experiment used the same 6,000 read IOPS limit, four vCPUs, 8 GiB of
+RAM and default search effort of 0.50. Each setting started a new server.
+The first and second timed passes used the same 96 evenly spaced positions
+in the frozen 408-request schedule. We then collected detailed profiles on
+24 requests. The profiles describe the cache after both passes. They cannot
+establish hit rates during the first pass.
+
+The control kept snapshot range reads and the 256 MiB posting allowance.
+The window experiment caches individual mappings within aligned spans of
+1,920 ordinals. The density test divides requested positions by their
+ordinal span, which can differ from the fraction of eligible documents in
+the corpus. Sparse selections keep compact pages keyed by the ordered
+selection. Expanded windows lower the threshold from 1/8 to 1/16.
+Partial fills fetch just the missing positions in a window. The alternate
+placement probes two slots. The memory experiments change the maximum
+mapping page capacity or reduce the LSM cache hard limit by 128 MiB.
+These are limits on admission. They do not reserve the entire allowance.
+
+To reproduce the screen, pass `limit=96` and the following
+`identity_arms` to `compare` in `retained_posting_ab.py` on the private host.
+
+```python
+identity_arms = [
+    "windows", "expanded", "compact64", "two-way", "partial", "shift",
+    "compact128", "partial128", "control", "shift-posting", "partial64",
+]
+```
+
+Each setting ran once in the screen. Run order, cache state and the small
+number of observations in the tail can affect the ordering. We use these
+runs to select a configuration for a separate paired comparison.
+
+| Configuration | First p50 / p95 (ms) | Repeat p50 / p95 (ms) | First / repeat device reads | Mappings reused in probes | Mappings in aligned windows |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `windows` | 391 / 916 | 114 / 572 | 155,851 / 25,720 | 88.4% | 0% |
+| `expanded` | 199 / 818 | 82 / 91 | 95,570 / 3,447 | 100% | 100% |
+| `compact64` | 211 / 779 | 79 / 147 | 79,562 / 24,818 | 50.1% | 0% |
+| `two-way` | 290 / 801 | 196 / 749 | 78,482 / 21,967 | 70.8% | 0% |
+| `partial` | 296 / 843 | 84 / 636 | 165,552 / 25,439 | 100% | 100% |
+| `shift` | 208 / 805 | 87 / 146 | 110,457 / 38,135 | 67.8% | 100% |
+| `compact128` | 196 / 741 | 89 / 160 | 87,819 / 38,187 | 50.1% | 0% |
+| `partial128` | 199 / 900 | 142 / 736 | 127,264 / 93,019 | 100% | 100% |
+| `control` | 685 / 1,001 | 603 / 743 | 141,293 / 78,066 | 0% | 0% |
+| `shift-posting` | 202 / 1,101 | 81 / 592 | 194,636 / 24,700 | 100% | 100% |
+| `partial64` | 208 / 752 | 86 / 569 | 136,606 / 66,988 | 100% | 100% |
+
+The two compact settings keep the 1/8 threshold at 64 or 128 MiB. The
+two-way setting tests alternate placement at 32 MiB. The partial settings
+use the lower threshold and 32, 64 or 128 MiB. Both shift settings use
+64 MiB and partial fills. Only `shift-posting` allows 320 MiB of hot
+postings. The measured LSM occupancy stayed near 1,286 MiB even when the
+soft limit fell from 1,733 to 1,621 MiB.
+
+All 2,112 timed responses and 264 profiles passed the scope, projection
+and ordered-result checks. Each group of probes requested 9,281,999
+mappings. The original threshold routed every profiled mapping to compact
+pages. At the lower threshold every profiled mapping used an aligned
+window. None of the probes recorded partial reuse. The probes do not
+cover the initial cache fills. The 64 and 128 MiB partial runs both had
+repeat maxima above four seconds despite complete reuse in later probes.
+
+We chose `expanded` for confirmation because it had the lowest repeat p95
+and fewest repeat reads with the original 32 MiB capacity. The 128 MiB
+compact configuration had the lowest first-pass p95. Neither observation
+establishes a population ranking of the configurations.

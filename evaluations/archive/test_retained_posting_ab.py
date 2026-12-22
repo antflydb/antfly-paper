@@ -9,6 +9,43 @@ from retained_posting_ab import ARMS, check_response, flags, summarize
 
 
 class TestRetainedPosting(unittest.TestCase):
+    def test_paired_latency_keeps_query_variants_and_run_order(self):
+        import retained_posting_ab as ab
+
+        times = [10, 1, 2, 99, 24, 80]
+        rows = [[factor * t for t in times] for factor in (4, 2, 4, 8)]
+        groups = [[0, 2, 4], [1], [3, 5]]
+        for enabled, effect in [((1, 2), -0.5), ((0, 3), 1.0)]:
+            self.assertEqual(
+                ab._paired_p95(rows, enabled, groups),
+                dict(change=effect, ci95=[effect, effect]),
+            )
+        with self.assertRaises(ValueError):
+            ab.paired_latency(None, [{"id": str(i)} for i in range(96)])
+
+    def test_memory_series_changes_one_limit_at_a_time(self):
+        import retained_posting_ab as ab
+
+        names = list(ab.MEMORY_ARMS)
+        base, shifted, posting = ab.identity_controls(names, 408)
+        self.assertEqual(shifted, dict(base, LSM_RELEASE_MIB=128))
+        self.assertEqual(posting, dict(shifted, HOT_POSTING_MIB=320))
+        self.assertNotIn("ORDINAL_PARTIAL", base)
+        for schedule, limit in [(names[::-1], 408), (names, 96), (names[:2], 408)]:
+            with self.assertRaises(ValueError):
+                ab.identity_controls(schedule, limit)
+
+    def test_overlap_series_uses_original_capacity_and_expanded_windows(self):
+        import retained_posting_ab as ab
+
+        partial, placement, combined = ab.identity_controls(list(ab.OVERLAP_ARMS), 408)
+        self.assertEqual(placement["ORDINAL_EXPAND"], 1)
+        self.assertNotIn("ORDINAL_MIB", placement)
+        self.assertEqual(combined, dict(partial, ORDINAL_TWO_WAY=1))
+        self.assertEqual(combined, dict(placement, ORDINAL_PARTIAL=1))
+        with self.assertRaises(ValueError):
+            ab.identity_controls(list(ab.OVERLAP_ARMS), 96)
+
     def test_full_scope_and_order(self):
         gold = {"q": {"eligible": ["source"]}}
         saved = {"q": ["source#page=1", "source#page=2"]}
@@ -109,6 +146,8 @@ class TestRetainedPosting(unittest.TestCase):
                     constraint_ordinals_ns=2_000_000,
                     ordinal_lookups=256,
                     ordinal_cache_hits=240,
+                    ordinal_window_lookups=192,
+                    ordinal_partial_hits=112,
                 )
             ),
         )
@@ -186,6 +225,55 @@ class TestRetainedPosting(unittest.TestCase):
                     ab.summarize_ordinals(out)
             self.assertEqual(info["runs"][0]["diagnostic"]["ordinal_p95_ms"], 2)
             self.assertNotIn("paper.pdf#page", json.dumps(info))
+            if windows:
+                matrix = root / "matrix"
+                names = list(ab.IDENTITY_ARMS)
+                ab.compare(
+                    root,
+                    root,
+                    root,
+                    "c" * 64,
+                    image,
+                    "/dev/vdb",
+                    6000,
+                    matrix,
+                    lambda v: {},
+                    limit=96,
+                    identity_arms=names,
+                )
+                rows = ab.summarize_identity(matrix, names, 96)["runs"]
+                self.assertEqual([r["config"] for r in rows], names)
+                self.assertEqual(rows[-1]["partial"], 24 * 112)
+                trial = matrix / "0.json"
+                prior = json.loads(trial.read_text())
+                self.assertEqual(
+                    prior["diagnostic"]["mapping_routes"],
+                    {
+                        "mixed": dict(
+                            probes=24, lookups=24 * 256, hits=24 * 240, partial=24 * 112
+                        )
+                    },
+                )
+                for bad in (dict(partial_hits=999999), dict(window_lookups=0)):
+                    trial.write_text(
+                        json.dumps(
+                            dict(prior, diagnostic=dict(prior["diagnostic"], **bad))
+                        )
+                    )
+                    with self.assertRaises(ValueError):
+                        ab.summarize_identity(matrix, names, 96)
+                trial.write_text(json.dumps(prior))
+                with self.assertRaises(ValueError):
+                    ab.summarize_identity(matrix, names[::-1], 96)
+                with self.assertRaises(ValueError):
+                    ab.identity_controls(["bad"], 96)
+                with self.assertRaises(ValueError):
+                    ab.identity_controls(names, 408)
+                full = ab.identity_controls(
+                    ["control", "partial", "partial", "control"], 408
+                )
+                self.assertEqual(full[0], {"HOT_POSTING_MIB": 256})
+                self.assertEqual(full[1]["ORDINAL_PARTIAL"], 1)
             p = out / "2.json"
             original = json.loads(p.read_text())
             p.write_text(json.dumps(dict(original, ordinal=False)))
