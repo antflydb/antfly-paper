@@ -50,14 +50,24 @@ IDENTITY_ARMS.update(
 )
 
 # The short screen may not fill the LSM cache. Change one setting at a
-# time on all 408 requests, holding partial fills off throughout. These
-# unreplicated runs do not qualify for the paired latency calculation.
+# time on all 408 requests, holding partial fills off throughout. The
+# initial series alone cannot establish a paired change.
 _LARGER = dict(IDENTITY_ARMS["expanded"], ORDINAL_MIB=64)
 _SHIFTED = dict(_LARGER, LSM_RELEASE_MIB=128)
 MEMORY_ARMS = {
     "expanded64": _LARGER,
     "expanded64-shift": _SHIFTED,
     "expanded64-posting": dict(_SHIFTED, HOT_POSTING_MIB=320),
+}
+# Reverse each adjacent pair independently. The larger posting allowance
+# must never enter the LSM cache comparison.
+MEMORY_REVERSE = {
+    "expanded64-shift": _SHIFTED,
+    "expanded64": _LARGER,
+}
+POSTING_REVERSE = {
+    "expanded64-posting": MEMORY_ARMS["expanded64-posting"],
+    "expanded64-shift": _SHIFTED,
 }
 # Keep the lower threshold and the original 32 MiB ceiling fixed. The
 # compact-page two-way screen never reached the aligned lookup path.
@@ -69,7 +79,7 @@ OVERLAP_ARMS = {
 
 
 def identity_controls(names, limit):
-    for series in (MEMORY_ARMS, OVERLAP_ARMS):
+    for series in (MEMORY_ARMS, MEMORY_REVERSE, POSTING_REVERSE, OVERLAP_ARMS):
         if limit == 408 and names and list(names) == list(series):
             return [
                 dict({"HOT_POSTING_MIB": 256}, **options) for options in series.values()
@@ -709,7 +719,15 @@ def summarize_identity(out, names, limit):
     return dict(queries_per_pass=limit, runs=rows)
 
 
-def paired_latency(out, queries, *, candidate=None, windows=False):
+def paired_latency(
+    out,
+    queries,
+    *,
+    candidate=None,
+    windows=False,
+    memory_reverse=None,
+    posting_reverse=None,
+):
     """Question-clustered intervals conditional on the four observed runs.
 
     Supply the same ordered post-change queries as compare(). Return only
@@ -717,7 +735,22 @@ def paired_latency(out, queries, *, candidate=None, windows=False):
     """
     if len(queries) != 408 or len({q["id"] for q in queries}) != 408:
         raise ValueError("expected the full frozen schedule")
-    if candidate is not None:
+    receipts = [(out, i) for i in range(4)]
+    if memory_reverse is not None or posting_reverse is not None:
+        if (
+            candidate is not None
+            or windows
+            or (memory_reverse is not None and posting_reverse is not None)
+        ):
+            raise ValueError("choose only one comparison")
+        summarize_identity(out, list(MEMORY_ARMS), 408)
+        if posting_reverse is not None:
+            reverse, names, start = posting_reverse, POSTING_REVERSE, 1
+        else:
+            reverse, names, start = memory_reverse, MEMORY_REVERSE, 0
+        summarize_identity(reverse, list(names), 408)
+        receipts = [(out, start), (out, start + 1), (reverse, 0), (reverse, 1)]
+    elif candidate is not None:
         if windows:
             raise ValueError("choose only one comparison")
         summarize_identity(out, ["control", candidate, candidate, "control"], 408)
@@ -731,7 +764,10 @@ def paired_latency(out, queries, *, candidate=None, windows=False):
         raise ValueError("unexpected question count")
     return {
         phase: _paired_p95(
-            [json.loads((out / f"{i}-{phase}-ms.json").read_text()) for i in range(4)],
+            [
+                json.loads((root / f"{i}-{phase}-ms.json").read_text())
+                for root, i in receipts
+            ],
             enabled,
             list(groups.values()),
         )

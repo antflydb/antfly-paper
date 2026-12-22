@@ -31,9 +31,45 @@ class TestRetainedPosting(unittest.TestCase):
         self.assertEqual(shifted, dict(base, LSM_RELEASE_MIB=128))
         self.assertEqual(posting, dict(shifted, HOT_POSTING_MIB=320))
         self.assertNotIn("ORDINAL_PARTIAL", base)
+        self.assertEqual(
+            ab.identity_controls(list(ab.MEMORY_REVERSE), 408), [shifted, base]
+        )
+        self.assertEqual(
+            ab.identity_controls(list(ab.POSTING_REVERSE), 408), [posting, shifted]
+        )
         for schedule, limit in [(names[::-1], 408), (names, 96), (names[:2], 408)]:
             with self.assertRaises(ValueError):
                 ab.identity_controls(schedule, limit)
+
+    def test_memory_pair_excludes_unreplicated_posting_treatment(self):
+        from unittest.mock import patch
+
+        import retained_posting_ab as ab
+
+        queries = [dict(id=i, question=str(i % 90)) for i in range(408)]
+        with tempfile.TemporaryDirectory() as path:
+            forward, reverse = Path(path) / "one", Path(path) / "two"
+            for root, times in [(forward, [4, 2, 90]), (reverse, [1, 2])]:
+                root.mkdir()
+                for i, ms in enumerate(times):
+                    for phase in ["first", "repeat"]:
+                        (root / f"{i}-{phase}-ms.json").write_text(
+                            json.dumps([ms] * 408)
+                        )
+            with patch.object(ab, "summarize_identity") as check:
+                result = ab.paired_latency(forward, queries, memory_reverse=reverse)
+                self.assertEqual(result["first"]["change"], -0.5)
+                self.assertEqual(result["repeat"]["ci95"], [-0.5, -0.5])
+                self.assertEqual(check.call_count, 2)
+                other = ab.paired_latency(forward, queries, posting_reverse=reverse)
+                self.assertAlmostEqual(other["first"]["change"], (45 * 0.5) ** 0.5 - 1)
+                with self.assertRaises(ValueError):
+                    ab.paired_latency(
+                        forward,
+                        queries,
+                        posting_reverse=reverse,
+                        memory_reverse=reverse,
+                    )
 
     def test_overlap_series_uses_original_capacity_and_expanded_windows(self):
         import retained_posting_ab as ab

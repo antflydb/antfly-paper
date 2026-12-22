@@ -509,3 +509,135 @@ We chose `expanded` for confirmation because it had the lowest repeat p95
 and fewest repeat reads with the original 32 MiB capacity. The 128 MiB
 compact configuration had the lowest first-pass p95. Neither observation
 establishes a population ranking of the configurations.
+
+## Full comparison of expanded windows
+
+Use `compare(..., limit=408, identity_arms=["control", "expanded", "expanded", "control"])`
+and `summarize_identity` with that sequence. The control used the default
+ordinal path with snapshot range reads. The treatment enabled window caching
+**and** the 1/16 density threshold. The difference includes both changes.
+Both used the original mapping budget, one placement, no partial fills,
+the same 256 MiB posting allowance and unchanged LSM limits.
+
+| Run | Setting | First p50 / p95 / p99 (ms) | Repeat p50 / p95 / p99 (ms) | First / repeat reads | Probe hit rate |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | Control | 660 / 1,169 / 3,527 | 642 / 1,956 / 2,901 | 580,518 / 830,859 | 0% |
+| 2 | Expanded | 117 / 804 / 2,673 | 127 / 913 / 1,704 | 525,222 / 559,060 | 60.9% |
+| 3 | Expanded | 161 / 1,117 / 3,504 | 179 / 1,698 / 2,856 | 662,336 / 842,880 | 43.1% |
+| 4 | Control | 635 / 1,292 / 3,690 | 634 / 2,210 / 3,918 | 683,687 / 941,455 | 0% |
+
+The 3,264 timed requests and 96 profile probes passed scope, projection
+and ordering checks. All four runs used about 1,733 MiB of LSM cache
+after profiling. Anonymous memory after the repeat was 2,839, 2,678,
+2,781 and 2,832 MiB in run order. The second treatment had a higher
+median and p95 than the first, and both controls were slower than the
+earlier controls. The two repeat controls incurred 702,161 and 812,571
+major faults. The two repeat treatments incurred 444,950 and 718,956.
+These counters cover the server, including any background work. They
+cannot attribute misses to a file or establish the cause of the variation.
+
+Use `paired_latency(out, queries, candidate="expanded")` with the original
+ordered 408 variants. The same question bootstrap as above gave a first-pass
+p95 change of −22.9% (95% interval −43.4% to −1.8%) and a repeat change of
+−40.1% (−51.2% to −29.2%). For the earlier range and window comparisons,
+omit `candidate` and pass `windows=False` and `windows=True` respectively.
+The resampling describes these runs and does not control for cache drift.
+
+The post-pass probes use the same 24 frozen query positions in the short
+and full schedules. In both expanded runs all 9,281,999 lookups used aligned
+windows, yet only 5,654,039 and 4,001,970 hit. The threshold explains why
+the earlier layout was bypassed. It does not explain the remaining misses
+once alignment is active. The best first-pass p95 of 804 ms exceeded the
+795 ms PostgreSQL reference. PostgreSQL's value came from the scored
+post-cutover sequence, whereas these runs reopened an existing Antfly
+database. They cannot establish the latency of the first search pass after
+ingestion in the same process.
+
+## Partial mappings and placement
+
+We also tested the lower threshold with the original 32 MiB budget and
+the default LSM limit. Each setting ran once over the full 408 requests
+and their repeat. Use `identity_arms=list(OVERLAP_ARMS)` and `limit=408`.
+
+| Setting | First p50 / p95 / p99 (ms) | Repeat p50 / p95 / p99 (ms) | First / repeat device reads | Probe hit rate |
+| --- | ---: | ---: | ---: | ---: |
+| Partial fills | 153 / 672 / 815 | 97 / 486 / 661 | 379,101 / 152,349 | 100% |
+| Two placements | 200 / 705 / 911 | 204 / 1,917 / 2,371 | 422,114 / 1,129,822 | 60.5% |
+| Both | 199 / 839 / 2,278 | 145 / 622 / 740 | 540,095 / 148,976 | 96.5% |
+
+The partial-fill setting gave the lowest single first-pass p95 in the
+full-schedule experiments. Neither run with partial fills reported a
+partially reused mapping in the 24 post-pass probes. A focused reader test
+exercises that path with overlapping selections.
+These probes leave its contribution to timed searches unresolved.
+The two-placement setting by itself recorded 1,017,650 major faults
+on the repeat pass. This sample gives no consistent reason to prefer it.
+
+## LSM and posting budgets
+
+The longer schedule filled the LSM cache. We kept expanded windows with
+a 64 MiB mapping allowance, one placement and partial fills off. We reduced
+the automatically sized LSM hard limit by 128 MiB. Its measured soft limit
+and post-profile occupancy both fell by 112 MiB. With the lower limit, we
+also raised the process-wide hot posting allowance from 256 to 320 MiB.
+This is a separate cap. The receipts include anonymous memory for the whole
+server and do not isolate the bytes of hot posting copies.
+
+Call `compare` with `limit=408` and the names in `list(MEMORY_ARMS)`. After
+the separate overlap tests, run `list(MEMORY_REVERSE)` and
+`list(POSTING_REVERSE)` in separate directories. The first three rows
+give the forward comparisons. Rows 4–5 and 6–7 give their respective
+reverse comparisons. Row 2 is shared by both forward pairs.
+
+| Run | LSM used / posting cap (MiB) | First / repeat p95 (ms) | First / repeat reads | Probe hit rate | Repeat end anonymous / file (MiB) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1,733 / 256 | 1,095 / 2,095 | 636,145 / 988,603 | 36.45% | 2,848 / 300 |
+| 2 | 1,621 / 256 | 766 / 1,408 | 537,790 / 781,550 | 43.1% | 2,786 / 340 |
+| 3 | 1,621 / 320 | 698 / 157 | 471,574 / 74,510 | 100% | 3,243 / 2,257 |
+| 4 | 1,621 / 256 | 725 / 646 | 312,549 / 83,485 | 100% | 2,748 / 4,458 |
+| 5 | 1,733 / 256 | 715 / 247 | 448,991 / 181,050 | 100% | 3,053 / 2,813 |
+| 6 | 1,621 / 320 | 598 / 153 | 246,055 / 59,618 | 79.4% | 2,849 / 3,529 |
+| 7 | 1,621 / 256 | 724 / 666 | 318,328 / 148,122 | 100% | 2,706 / 4,223 |
+
+The last column uses the container's anonymous and file memory counters.
+File memory changed substantially between runs. It is not a measure of
+which posting pages a query could access without a fault.
+
+For each pair use `paired_latency(out, queries, memory_reverse=...)` or
+`paired_latency(out, queries, posting_reverse=...)`, passing the forward
+directory and the corresponding reverse directory. The two treatments
+were selected for reverse runs after inspecting the forward measurements.
+The intervals are exploratory and conditional on the observed runs.
+
+| Change | First p95 change (95% interval) | Repeat p95 change (95% interval) |
+| --- | ---: | ---: |
+| Reduce LSM allowance with 256 MiB of postings | −15.7% (−41.6% to +15.2%) | +32.6% (−49.9% to +76.6%) |
+| Raise posting allowance with the reduced LSM limit | −13.3% (−46.8% to +20.9%) | −84.0% (−88.4% to −51.9%) |
+
+The LSM reduction alone changed direction with run order. The higher
+posting allowance reduced repeat device reads and repeat p95 in both
+orders. First-pass p95 was also lower in both orders, with an interval
+that includes zero. The repeat maxima with 320 MiB of postings were
+625 and 1,577 ms. The two runs ended with 457 and 143 MiB more anonymous
+memory than their respective 256 MiB comparisons. The 64 MiB increase
+in the configured cap alone cannot account for those differences.
+
+Across the eleven short runs and fourteen full runs, all 13,536 timed
+responses and 600 additional profile responses passed eligibility and
+ordered page checks. The full reference has 26.16% citation recall@20
+and zero ineligible pages. The driver checks ordered candidate IDs and
+page projections against the first response to each query within each
+series. Across series it checks against the common ordered top 20 page
+reference. All runs used one binary at `7089cf3e6b`, before the subsequent
+base-branch merges. These experiments do not measure fresh ingestion,
+concurrent replacement, or the latency of the final review branches.
+
+The strongest candidate for an ingestion test enables
+`ANTFLY_EXPERIMENT_SNAPSHOT_ORDINAL_WINDOWS=1`,
+`ANTFLY_EXPERIMENT_ORDINAL_EXPAND=1`,
+`ANTFLY_EXPERIMENT_ORDINAL_MIB=64`,
+`ANTFLY_EXPERIMENT_LSM_RELEASE_MIB=128` and
+`ANTFLY_EXPERIMENT_HOT_POSTING_MIB=320`. It leaves partial fills and
+alternative placement off. The 598–698 ms first-pass results are
+numerically below PostgreSQL's 795 ms. A matched post-ingestion run
+is needed to support a performance comparison in the paper.
