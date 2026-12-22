@@ -565,11 +565,11 @@ and their repeat. Use `identity_arms=list(OVERLAP_ARMS)` and `limit=408`.
 | Two placements | 200 / 705 / 911 | 204 / 1,917 / 2,371 | 422,114 / 1,129,822 | 60.5% |
 | Both | 199 / 839 / 2,278 | 145 / 622 / 740 | 540,095 / 148,976 | 96.5% |
 
-The partial-fill setting gave the lowest single first-pass p95 in the
-full-schedule experiments. Neither run with partial fills reported a
+The partial-fill setting gave the lowest first-pass p95 in this
+three-run series. Neither run with partial fills reported a
 partially reused mapping in the 24 post-pass probes. A focused reader test
-exercises that path with overlapping selections.
-These probes leave its contribution to timed searches unresolved.
+exercises that path with overlapping selections. These probes leave its
+contribution to timed searches unresolved.
 The two-placement setting by itself recorded 1,017,650 major faults
 on the repeat pass. This sample gives no consistent reason to prefer it.
 
