@@ -22,6 +22,8 @@ from postcutover_effort import percentile
 _FORWARD = ((False, False), (True, False), (True, True), (False, True))
 ARMS = _FORWARD + _FORWARD[::-1]
 ORDINAL_ARMS = (False, True, True, False)
+# Finish on windows so the optional effort diagnostic runs after all timings.
+WINDOW_ARMS = (True, False, False, True)
 
 
 def summarize(out):
@@ -85,7 +87,11 @@ def snapshot(container):
     }
 
 
-def flags(refill, sample, ordinal=None):
+def flags(refill, sample, ordinal=None, windows=None):
+    if windows is not None:
+        if not ordinal or not refill or sample:
+            raise ValueError("window comparison requires default ordinal ranges")
+        return ["-e", f"ANTFLY_EXPERIMENT_SNAPSHOT_ORDINAL_WINDOWS={int(windows)}"]
     # Sampling alone is the negative control. The reader gates sampling on refill.
     args = [
         "-e",
@@ -207,6 +213,7 @@ def stats(port):
 def ordinal_profiles(db, queries, gold, expected, reference):
     """Probe the same 24 positions outside the timed passes."""
     snapshots = 0
+    reported = lookups = cache_hits = 0
     ms = []
     for q in queries[::17]:
         response = db.query(q, q["b"], "dense", 100, profile=True)
@@ -219,18 +226,32 @@ def ordinal_profiles(db, queries, gold, expected, reference):
             "hbc_snapshot",
             "hbc_snapshot_native",
         )
+        total, hits = profile.get("ordinal_lookups"), profile.get("ordinal_cache_hits")
+        if total is not None or hits is not None:
+            if (
+                type(total) is not int
+                or type(hits) is not int
+                or not 0 <= hits <= total
+            ):
+                raise ValueError("invalid ordinal counters")
+            reported += 1
+            lookups += total
+            cache_hits += hits
         ns = profile.get("constraint_ordinals_ns")
         if type(ns) is int and ns >= 0:
             ms.append(ns / 1e6)
     return dict(
         probes=len(queries[::17]),
+        counter_probes=reported,
+        ordinal_lookups=lookups,
+        ordinal_cache_hits=cache_hits,
         snapshot_routes=snapshots,
         reported=len(ms),
         ordinal_p95_ms=percentile(ms, 0.95) if ms else None,
     )
 
 
-def summarize_ordinals(out):
+def summarize_ordinals(out, *, windows=False):
     """Fail closed on incomplete runs, reordered arms or mismatched settings."""
 
     def read(name):
@@ -239,11 +260,12 @@ def summarize_ordinals(out):
     if read("phase.json") != dict(phase="complete", arms=len(ORDINAL_ARMS)):
         raise ValueError("incomplete ordinal comparison")
     runs = []
-    for i, enabled in enumerate(ORDINAL_ARMS):
+    for i, enabled in enumerate(WINDOW_ARMS if windows else ORDINAL_ARMS):
         result = read(f"{i}.json")
         if (
             result["arm"] != i
-            or result["ordinal"] is not enabled
+            or result["ordinal"] is not (True if windows else enabled)
+            or result.get("windows") is not (enabled if windows else None)
             or result["refill"] is not True
             or result["sample"] is not False
         ):
@@ -275,10 +297,25 @@ def summarize_ordinals(out):
             0 <= diag["snapshot_routes"] <= 24 and 0 <= diag["reported"] <= 24
         ):
             raise ValueError("incomplete profile probes")
+        window_stats = {}
+        if windows:
+            total, hits = diag["ordinal_lookups"], diag["ordinal_cache_hits"]
+            if (
+                diag["counter_probes"] != 24
+                or type(total) is not int
+                or type(hits) is not int
+                or not 0 <= hits <= total
+                or total == 0
+            ):
+                raise ValueError("missing or inconsistent ordinal counters")
+            window_stats = dict(
+                windows=enabled, ordinal_lookups=total, ordinal_cache_hits=hits
+            )
         runs.append(
             dict(
                 arm=i,
-                ordinal=enabled,
+                ordinal=result["ordinal"],
+                **window_stats,
                 phases=phases,
                 diagnostic={
                     key: diag[key]
@@ -308,7 +345,15 @@ def compare(
     *,
     pressure=None,
     ordinal_ab=False,
+    window_ab=False,
+    check_effort=False,
 ):
+    if check_effort and not window_ab:
+        raise ValueError("effort check requires the final windows arm")
+    if window_ab:
+        if ordinal_ab:
+            raise ValueError("choose one comparison")
+        ordinal_ab = True
     if ordinal_ab and (limit != 408 or pressure is not None):
         raise ValueError(
             "ordinal comparison requires both full passes without artificial pressure"
@@ -345,7 +390,7 @@ def compare(
     readers, reference = {}, {}
     out.mkdir()
     arms = (
-        [(True, False, flag) for flag in ORDINAL_ARMS]
+        [(True, False, True if window_ab else flag) for flag in ORDINAL_ARMS]
         if ordinal_ab
         else [(a, b, None) for a, b in ARMS]
     )
@@ -353,6 +398,7 @@ def compare(
         if docker("ps", "-q"):
             raise ValueError("guest busy")
         preparation = prepare(volume)
+        windows = WINDOW_ARMS[ix] if window_ab else None
         args = [
             "run",
             "-d",
@@ -372,7 +418,7 @@ def compare(
             "ANTFLY_EXPERIMENT_HOT_POSTING_MIB=256",
             "-e",
             "ANTFLY_EXPERIMENT_DENSE_REPLAY_SUBTREES=1",
-            *flags(refill, sample, ordinal),
+            *flags(refill, sample, ordinal, windows),
             image,
             "standalone",
             "--host",
@@ -405,6 +451,8 @@ def compare(
             )
             if ordinal_ab:
                 result["ordinal"] = ordinal
+                if window_ab:
+                    result["windows"] = windows
             result["preparation"] = preparation
             phases = ["first", "repeat"]
             if pressure is not None:
@@ -430,6 +478,9 @@ def compare(
                 )
             port = docker("port", cid, "4200/tcp").splitlines()[0]
             result["stats"] = stats(port)
+            if check_effort and ix == len(arms) - 1:
+                publish(out / "phase.json", dict(arm=ix, phase="effort"))
+                check_window_effort(db, queries, gold, expected, cid, out)
         finally:
             docker("stop", "-t", "90", cid)
             if docker("inspect", "-f", "{{.State.ExitCode}}", cid) != "0":
@@ -437,3 +488,27 @@ def compare(
             docker("rm", cid)
         publish(out / (str(ix) + ".json"), result)
     publish(out / "phase.json", dict(phase="complete", arms=len(arms)))
+
+
+def check_window_effort(db, queries, gold, expected, container, out):
+    """Paired replay of the previously selected effort after the storage comparison."""
+    from types import SimpleNamespace
+
+    from compare import observations
+    from postcutover_effort import aggregate, measure, paired
+
+    args = SimpleNamespace(restart_container=container, depth=100, k=20)
+    rows = measure(db, queries, gold, args, observations, [50, 46], out, "effort")
+    for q, row in zip(queries, rows[50], strict=True):
+        if row["pages"] != expected[q["id"]]:
+            raise ValueError("default ranking changed in the effort check")
+    if any(not row["pages"] for group in rows.values() for row in group):
+        raise ValueError("empty effort result")
+    publish(
+        out / "effort-summary.json",
+        dict(
+            default=aggregate(rows[50]),
+            candidate=aggregate(rows[46]),
+            paired=paired(queries, rows[50], rows[46]),
+        ),
+    )

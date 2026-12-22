@@ -70,6 +70,12 @@ class TestRetainedPosting(unittest.TestCase):
                     summarize(root)
 
     def test_ordinal_pair_uses_one_binary_and_only_changes_one_flag(self):
+        self._comparison(False)
+
+    def test_windows_change_only_after_ranges_and_keep_profile_totals(self):
+        self._comparison(True)
+
+    def _comparison(self, windows):
         from unittest.mock import Mock, patch
 
         import retained_posting_ab as ab
@@ -80,17 +86,29 @@ class TestRetainedPosting(unittest.TestCase):
         self.assertEqual(enabled[-1], "ANTFLY_EXPERIMENT_SNAPSHOT_ORDINAL_RANGES=1")
         self.assertNotIn(normal[-1], ab.flags(True, False))
         queries = [
-            dict(id=str(i), phase="after-schema-change", b=[1, 2]) for i in range(408)
+            dict(
+                id=str(i),
+                question=f"example {i // 5}",
+                phase="after-schema-change",
+                b=[1, 2],
+            )
+            for i in range(408)
         ]
-        expected = {q["id"]: ["paper#page=9"] for q in queries}
-        gold = {k: dict(eligible=["paper"]) for k in expected}
+        expected = {q["id"]: ["paper.pdf#page=9"] for q in queries}
+        gold = {
+            k: dict(eligible=["paper.pdf"], pages=["paper.pdf#page=9"])
+            for k in expected
+        }
         db = Mock()
-        db.search.return_value = [("one", "paper#page=9")]
+        db.search.return_value = [("one", "paper.pdf#page=9")]
         db.query.return_value = dict(
-            hits=dict(hits=[{"_id": "one", "_source": {"page": "paper#page=9"}}]),
+            hits=dict(hits=[{"_id": "one", "_source": {"page": "paper.pdf#page=9"}}]),
             profile=dict(
                 dense_search=dict(
-                    search_route="hbc_snapshot", constraint_ordinals_ns=2_000_000
+                    search_route="hbc_snapshot",
+                    constraint_ordinals_ns=2_000_000,
+                    ordinal_lookups=256,
+                    ordinal_cache_hits=240,
                 )
             ),
         )
@@ -100,11 +118,13 @@ class TestRetainedPosting(unittest.TestCase):
         def docker(*args):
             if args[0] == "run":
                 self.assertIn(image, args)
+                if windows:
+                    self.assertFalse(any("ORDINAL_RANGES" in field for field in args))
                 switches.extend(
                     [
                         x[-1]
                         for x in args
-                        if x.startswith("ANTFLY_EXPERIMENT_SNAPSHOT_ORDINAL_RANGES=")
+                        if x.startswith("ANTFLY_EXPERIMENT_SNAPSHOT_ORDINAL_")
                     ]
                 )
                 return "cid"
@@ -122,11 +142,13 @@ class TestRetainedPosting(unittest.TestCase):
             patch.object(ab, "open_subject", return_value=db),
             patch.object(ab, "stats", return_value={}),
             patch.object(ab, "counters", return_value={}),
+            patch("lifecycle.counters", return_value={}),
+            patch("lifecycle.difference", return_value={}),
             patch.object(
                 ab, "difference", return_value=dict(read_ops=9, read_bytes=100)
             ),
             patch.object(ab, "snapshot", return_value={}),
-            patch.object(ab.time, "monotonic", side_effect=range(10000)),
+            patch.object(ab.time, "monotonic", side_effect=range(20000)),
         ):
             root = Path(folder)
             for name, obj in (
@@ -147,21 +169,41 @@ class TestRetainedPosting(unittest.TestCase):
                 out,
                 lambda v: {},
                 limit=408,
-                ordinal_ab=True,
+                ordinal_ab=not windows,
+                window_ab=windows,
+                check_effort=windows,
             )
-            self.assertEqual(switches, list("0110"))
-            info = ab.summarize_ordinals(out)
+            self.assertEqual(switches, list("1001" if windows else "0110"))
+            info = ab.summarize_ordinals(out, windows=windows)
             self.assertEqual(len(info["runs"]), 4)
             self.assertEqual(db.search.call_count, 4 * (1 + 2 * 408))
-            self.assertEqual(db.query.call_count, 4 * 24)
+            self.assertEqual(db.query.call_count, 4 * 24 + (816 if windows else 0))
+            if windows:
+                self.assertEqual(info["runs"][0]["ordinal_lookups"], 24 * 256)
+                self.assertEqual(info["runs"][0]["ordinal_cache_hits"], 24 * 240)
+                self.assertTrue((out / "effort-summary.json").is_file())
+                with self.assertRaises(ValueError):
+                    ab.summarize_ordinals(out)
             self.assertEqual(info["runs"][0]["diagnostic"]["ordinal_p95_ms"], 2)
-            self.assertNotIn("paper#page", json.dumps(info))
+            self.assertNotIn("paper.pdf#page", json.dumps(info))
             p = out / "2.json"
             original = json.loads(p.read_text())
             p.write_text(json.dumps(dict(original, ordinal=False)))
             with self.assertRaises(ValueError):
-                ab.summarize_ordinals(out)
+                ab.summarize_ordinals(out, windows=windows)
+            if windows:
+                for change in (dict(ordinal_cache_hits=999999), dict(counter_probes=0)):
+                    p.write_text(
+                        json.dumps(
+                            dict(
+                                original,
+                                diagnostic=dict(original["diagnostic"], **change),
+                            )
+                        )
+                    )
+                    with self.assertRaises(ValueError):
+                        ab.summarize_ordinals(out, windows=True)
             p.write_text(json.dumps(original))
             (out / "2-repeat-ms.json").write_text("[]")
             with self.assertRaises(ValueError):
-                ab.summarize_ordinals(out)
+                ab.summarize_ordinals(out, windows=windows)
