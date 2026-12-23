@@ -3,6 +3,7 @@
 import json
 import tempfile
 import unittest
+from itertools import count
 from pathlib import Path
 
 from retained_posting_ab import ARMS, check_response, flags, summarize
@@ -22,6 +23,33 @@ class TestRetainedPosting(unittest.TestCase):
             )
         with self.assertRaises(ValueError):
             ab.paired_latency(None, [{"id": str(i)} for i in range(96)])
+
+    def test_pressure_pairs_keep_setting_direction_and_sample_positions(self):
+        from unittest.mock import patch
+
+        import retained_posting_ab as ab
+
+        q = [dict(id=i, question=str(i // 4)) for i in range(408)]
+        with (
+            tempfile.TemporaryDirectory() as d,
+            patch.object(
+                ab, "summarize_identity", return_value=dict(fixture_rows=1048576)
+            ),
+            patch.object(ab, "_paired_p95", wraps=ab._paired_p95) as paired,
+        ):
+            for i, name in enumerate(ab.PRESSURE_ORDER):
+                times = [1 if name in ("lsm-posting", "expanded64-posting") else 2] * 96
+                for phase in ("first", "repeat", "after_reclaim"):
+                    (Path(d) / f"{i}-{phase}-ms.json").write_text(json.dumps(times))
+            result = ab.paired_pressure(Path(d), q)
+            self.assertEqual(result["questions"], 96)
+            self.assertEqual(paired.call_count, 21)
+            self.assertEqual(
+                [r["after_reclaim"]["change"] for r in result["comparisons"]],
+                [-0.5, 0, 0, 0, 0, 0, -0.5],
+            )
+            with self.assertRaises(ValueError):
+                ab.paired_pressure(Path(d), q[:96])
 
     def test_memory_series_changes_one_limit_at_a_time(self):
         import retained_posting_ab as ab
@@ -223,7 +251,7 @@ class TestRetainedPosting(unittest.TestCase):
                 ab, "difference", return_value=dict(read_ops=9, read_bytes=100)
             ),
             patch.object(ab, "snapshot", return_value={}),
-            patch.object(ab.time, "monotonic", side_effect=range(20000)),
+            patch.object(ab.time, "monotonic", side_effect=count()),
         ):
             root = Path(folder)
             for name, obj in (
@@ -310,6 +338,53 @@ class TestRetainedPosting(unittest.TestCase):
                 )
                 self.assertEqual(full[0], {"HOT_POSTING_MIB": 256})
                 self.assertEqual(full[1]["ORDINAL_PARTIAL"], 1)
+                order = ab.PRESSURE_ORDER
+                arms = ab.identity_controls(order, 96)
+                self.assertEqual(arms, arms[::-1])
+                for left, right in zip(arms[:7], arms[1:8], strict=True):
+                    changed = {
+                        k
+                        for k in left.keys() | right.keys()
+                        if left.get(k) != right.get(k)
+                    }
+                    self.assertEqual(len(changed), 1)
+                self.assertEqual(arms[2], {"HOT_POSTING_MIB": 256})
+                self.assertEqual(arms[7], ab.MEMORY_ARMS["expanded64-posting"])
+                pressed = root / "pressure"
+                ab.compare(
+                    root,
+                    root,
+                    root,
+                    "c" * 64,
+                    image,
+                    "/dev/vdb",
+                    6000,
+                    pressed,
+                    lambda volume: {},
+                    limit=96,
+                    identity_arms=order,
+                    expected_rows=1048576,
+                    pressure=lambda cid: dict(before=200, after=110, requested=100),
+                )
+                report = ab.summarize_identity(pressed, order, 96)
+                self.assertEqual(report["fixture_rows"], 1048576)
+                self.assertEqual(len(report["runs"]), 16)
+                mixed = pressed / "2.json"
+                saved = mixed.read_text()
+                mixed.write_text(
+                    json.dumps(dict(json.loads(saved), fixture_rows=3901463))
+                )
+                with self.assertRaises(ValueError):
+                    ab.summarize_identity(pressed, order, 96)
+                mixed.write_text(saved)
+                self.assertEqual(report["runs"][0]["reclaimed"], 90)
+                self.assertNotIn("paper.pdf#page", json.dumps(report))
+                times = pressed / "5-after_reclaim-ms.json"
+                times.write_text("[]")
+                with self.assertRaises(ValueError):
+                    ab.summarize_identity(pressed, order, 96)
+                with self.assertRaises(ValueError):
+                    ab.check_pressure(dict(before=10, after=10, requested=8))
             p = out / "2.json"
             original = json.loads(p.read_text())
             p.write_text(json.dumps(dict(original, ordinal=False)))

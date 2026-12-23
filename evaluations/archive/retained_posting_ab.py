@@ -78,7 +78,22 @@ OVERLAP_ARMS = {
 }
 
 
+# Each adjacent pair changes a single decision. The last two controls
+# separate the LSM and posting changes from the ordinal representation.
+_PRESSURE = {
+    "lsm-posting": {"LSM_RELEASE_MIB": 128, "HOT_POSTING_MIB": 320},
+    "lsm": {"LSM_RELEASE_MIB": 128},
+    "control": {},
+    "windows": IDENTITY_ARMS["windows"],
+    "expanded": IDENTITY_ARMS["expanded"],
+    **MEMORY_ARMS,
+}
+PRESSURE_ORDER = tuple(_PRESSURE) + tuple(reversed(_PRESSURE))
+
+
 def identity_controls(names, limit):
+    if limit == 96 and names and tuple(names) == PRESSURE_ORDER:
+        return [dict({"HOT_POSTING_MIB": 256}, **_PRESSURE[name]) for name in names]
     for series in (MEMORY_ARMS, MEMORY_REVERSE, POSTING_REVERSE, OVERLAP_ARMS):
         if limit == 408 and names and list(names) == list(series):
             return [
@@ -208,7 +223,7 @@ def check_response(q, hits, gold, expected):
         raise ValueError("unexpected ordered pages")
 
 
-def open_subject(container, readers, queries):
+def open_subject(container, readers, queries, expected_rows=3901463):
     endpoint = "http://" + docker("port", container, "8080/tcp").splitlines()[0]
     if not endpoint.startswith("http://127.0.0.1:"):
         raise ValueError("expected loopback")
@@ -225,7 +240,7 @@ def open_subject(container, readers, queries):
             ]
             db = Antfly(endpoint, b["name"], "write", access="api_key")
             db.text_index = db.full_text_index(b)
-            if set(db.indexed_counts().values()) == {3901463}:
+            if set(db.indexed_counts().values()) == {expected_rows}:
                 break
         except (ValueError, RuntimeError, OSError):
             pass
@@ -463,12 +478,19 @@ def compare(
     window_ab=False,
     check_effort=False,
     identity_arms=None,
+    expected_rows=3901463,
 ):
+    if expected_rows != 3901463 and not (
+        expected_rows == 1048576 and tuple(identity_arms or ()) == PRESSURE_ORDER
+    ):
+        raise ValueError("prefix only supported by the pressure diagnostic")
     controls = None
     if identity_arms is not None:
-        if check_effort or pressure is not None or window_ab or ordinal_ab:
+        if check_effort or window_ab or ordinal_ab:
             raise ValueError("independent identity experiment required")
         controls = identity_controls(identity_arms, limit)
+        if (tuple(identity_arms) == PRESSURE_ORDER) != (pressure is not None):
+            raise ValueError("pressure requires the complete mirrored schedule")
     if check_effort and not window_ab:
         raise ValueError("effort check requires the final windows arm")
     if window_ab:
@@ -569,7 +591,7 @@ def compare(
             cap = docker("exec", cid, "cat", "/sys/fs/cgroup/io.max")
             if not any(f"riops={rate}" in line.split() for line in cap.splitlines()):
                 raise ValueError("unverified read cap")
-            db = open_subject(cid, readers, queries)
+            db = open_subject(cid, readers, queries, expected_rows)
             first = db.search(queries[-1], queries[-1]["b"], "dense", 100)
             check_response(queries[-1], first, gold, expected)
             result = dict(
@@ -582,13 +604,21 @@ def compare(
             if controls:
                 result["config"] = identity_arms[ix]
                 result["settings"] = controls[ix]
+                if pressure is not None:
+                    port = docker("port", cid, "4200/tcp").splitlines()[0]
+                    result["fixture_rows"] = expected_rows
+                    result["startup_stats"] = stats(port)
             result["preparation"] = preparation
             phases = ["first", "repeat"]
             if pressure is not None:
                 phases.append("after_reclaim")
             for phase in phases:
                 if phase == "after_reclaim":
+                    if controls:
+                        result["before_pressure_stats"] = stats(port)
                     result["pressure"] = pressure(cid)
+                    if controls:
+                        check_pressure(result["pressure"])
                 publish(out / "phase.json", dict(arm=ix, phase=phase))
                 result[phase] = wave(
                     db,
@@ -602,6 +632,8 @@ def compare(
                     else None,
                 )
                 publish(out / (str(ix) + ".json"), result)
+            if controls and pressure is not None:
+                result["after_pressure_stats"] = stats(port)
             if ordinal_ab or controls:
                 publish(out / "phase.json", dict(arm=ix, phase="profile"))
                 result["diagnostic"] = ordinal_profiles(
@@ -645,6 +677,13 @@ def check_window_effort(db, queries, gold, expected, container, out):
     )
 
 
+def check_pressure(pressure):
+    if any(
+        type(pressure[k]) is not int for k in ("before", "after", "requested")
+    ) or not (0 < pressure["after"] < pressure["before"] and pressure["requested"] > 0):
+        raise ValueError("no measured cgroup reclaim")
+
+
 def summarize_identity(out, names, limit):
     def read(name):
         return json.loads((out / name).read_text())
@@ -653,6 +692,7 @@ def summarize_identity(out, names, limit):
     if read("phase.json") != dict(phase="complete", arms=len(names)):
         raise ValueError("incomplete identity run")
     rows = []
+    fixture_rows = None
     for index, config in enumerate(names):
         record = read(f"{index}.json")
         if (
@@ -691,7 +731,25 @@ def summarize_identity(out, names, limit):
             <= stats["ordinal_lookups"]
         ):
             raise ValueError("missing or inconsistent snapshot counters")
-        for phase in ("first", "repeat"):
+        phases = ["first", "repeat"]
+        extra = {}
+        if tuple(names) == PRESSURE_ORDER:
+            if fixture_rows is None:
+                fixture_rows = record["fixture_rows"]
+            if (
+                fixture_rows not in (1048576, 3901463)
+                or fixture_rows != record["fixture_rows"]
+            ):
+                raise ValueError("inconsistent pressure fixture")
+            check_pressure(record["pressure"])
+            phases.append("after_reclaim")
+            extra = dict(
+                reclaimed=record["pressure"]["before"] - record["pressure"]["after"],
+                after_reclaim=record["after_reclaim"]["p95_ms"],
+                read_ops=record["after_reclaim"]["io"]["read_ops"],
+                read_bytes=record["after_reclaim"]["io"]["read_bytes"],
+            )
+        for phase in phases:
             samples = read(f"{index}-{phase}-ms.json")
             report = record[phase]
             if (
@@ -714,9 +772,42 @@ def summarize_identity(out, names, limit):
                 lookups=stats["ordinal_lookups"],
                 windows=stats["window_lookups"],
                 partial=stats["partial_hits"],
+                **extra,
             )
         )
-    return dict(queries_per_pass=limit, runs=rows)
+    report = dict(queries_per_pass=limit, runs=rows)
+    if fixture_rows is not None:
+        report["fixture_rows"] = fixture_rows
+    return report
+
+
+def paired_pressure(out, queries):
+    """Report the same restored-index setting change in both execution orders."""
+    if len(queries) != 408 or len({q["id"] for q in queries}) != 408:
+        raise ValueError("expected the full frozen schedule")
+    checked = summarize_identity(out, PRESSURE_ORDER, 96)
+    groups = {}
+    for i in range(96):
+        q = queries[i * len(queries) // 96]
+        groups.setdefault(question_key(q), []).append(i)
+    if len(groups) < 2:
+        raise ValueError("insufficient distinct questions")
+    results = []
+    # Each pair differs by one variable. Orient the first two comparisons
+    # so a positive change always indicates slower search with the setting on.
+    for off, on in [(1, 0), (2, 1), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7)]:
+        positions = (off, on, 15 - on, 15 - off)
+        change = dict(control=PRESSURE_ORDER[off], candidate=PRESSURE_ORDER[on])
+        for phase in ("first", "repeat", "after_reclaim"):
+            samples = [
+                json.loads((out / f"{i}-{phase}-ms.json").read_text())
+                for i in positions
+            ]
+            change[phase] = _paired_p95(samples, (1, 2), list(groups.values()))
+        results.append(change)
+    return dict(
+        fixture_rows=checked["fixture_rows"], questions=len(groups), comparisons=results
+    )
 
 
 def paired_latency(

@@ -679,3 +679,79 @@ recomputes mean recall@20 and the nearest-rank p95 on the resulting sample.
 Intervals describe variation across questions within these two builds.
 They do not quantify run-to-run variation, which includes independent
 index construction and page-cache state.
+
+### Measured outcome
+
+The initial 290,936-row index was ready in 218.69 s. The last replacement
+batch was acknowledged at 4,594.58 s. Both replacement indexes reached
+3,901,463 rows in the same process at 4,607.98 s (847 rows/s). The
+cutover probe took another 6.13 s. The 408 baseline requests and 9,216
+scheduled reads during replacement all returned nonempty, eligible results
+with no skips or errors.
+
+| Operation | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) | Recall@20 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Replacement batch write (30,481 calls) | 118 | 260 | 355 | 1,752 | — |
+| Scheduled active read | 47 | 151 | 407 | 1,354 | — |
+| First lexical pass | 123 | 209 | 307 | 3,288 | 13.82% |
+| First dense pass | 429 | 4,454 | 5,700 | 10,788 | 25.68% |
+| First hybrid pass | 1,953 | 5,742 | 6,114 | 6,271 | 28.18% |
+
+All three scored passes had zero ineligible hits. Relative to
+`9db5685bb0`, replacement reached readiness about 10% sooner. The median
+dense request got faster, but dense p95 rose 134.3% (paired 95% interval
++56.0% to +159.7%). The recall change was −0.48 percentage points
+(−2.21 to +1.18). Both the binary and the settings changed. This
+comparison cannot isolate the effect of any one cache or scheduling policy.
+
+Across baseline through cutover the server issued 19,678,595 reads
+(147.98 GB) and 408,657 writes (124.04 GB). These totals include all
+storage traffic. The sampled peak filesystem growth was 28.71 GB and the
+database occupied 23.33 GB after restart. During 484 s covered by 25
+first-dense-pass samples, cgroup anonymous memory fell from 5.36 to
+5.19 GiB with a peak of 5.68 GiB. The counters increased by 1,487,078
+major faults and 2,544,029 file refaults. That interval alone cannot
+identify the allocator or which pages were displaced.
+
+Shutdown took 0.93 s, the service was ready after 0.47 s, and both
+coverage and ordered restart probes passed by 10.30 s. The three dense
+repeats reproduced all 1,224 ordered page lists. Their p95s were 1,707,
+1,658 and 310 ms. The last repeat is a warm observation. The first dense
+pass after ingestion exceeded the matched PostgreSQL reference of 795 ms.
+The earlier result on a reopened index did not generalize to cutover.
+
+### Isolating settings under memory pressure
+
+Use a fresh disposable database for this diagnostic. Keep the same VM,
+6,000 read IOPS cap, four-bit index, binary, default search effort and
+API-key tenant filters. Use the first 1,048,576 B rows in insertion
+order with the 128-row batch size. After both indexes reach the exact row
+count, verify the last acknowledged document, an absent key and the
+foreign-tenant negative control. Save the 408 reference page lists from
+this fixture with its own deployment. Keep them and all per-request data on
+the private host. Results on the prefix cannot replace the full trial.
+
+Run `retained_posting_ab.compare` with `limit=96`, `expected_rows=1048576`,
+`identity_arms=PRESSURE_ORDER` and both callbacks. The public driver
+uses a new process for each run on the same stopped volume. Preparation
+advises away closed posting segment files and checks that fewer than 1%
+of their pages remain resident. The pressure callback after the repeat
+pass requests the smaller of 1.5 GiB and one third of current cgroup
+memory from that container's `memory.reclaim`. It must record a decrease
+in `memory.current`. This tests cache loss after reopen. It cannot show
+how much memory the server releases after ingest.
+
+The eight treatments are LSM shift plus larger posting allowance, LSM
+shift, control, aligned windows, lower expansion threshold, 64 MiB of
+mappings, the same plus LSM shift, then all five settings. Run them again
+in reverse. Every adjacent comparison within each direction changes one
+setting. Read the same 96 evenly spaced positions on each first, repeat
+and post-reclaim pass. Validate the same ordered IDs and projections,
+eligible scope and first 20 distinct pages. Profile 24 positions after
+timing. Use `summarize_identity(out, PRESSURE_ORDER, 96)` to check the
+receipts and `paired_pressure(out, queries)` with all 408 post-change
+variants in original order. Compare p95 ratios for each setting using the
+geometric mean of the two directions. Each of 3,000 bootstrap draws
+resamples questions together with their selected variants (seed 19).
+Intervals condition on the observed runs. The seven comparisons are
+exploratory and share controls.
