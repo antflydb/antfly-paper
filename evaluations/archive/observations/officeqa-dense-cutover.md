@@ -962,3 +962,114 @@ two runs per setting and substantial variation in I/O, they do not
 establish a sustained latency or memory benefit. This experiment uses
 a prefix and a separate write table. It does not qualify the full
 post-ingestion workload or establish a new production default.
+
+## Serving WAL ownership on a fresh full build
+
+This diagnostic asks how much memory the serving write-ahead log (WAL)
+still owns after indexing, and how that amount changes across restart.
+Use the same frozen inputs, shared four-bit index, 128-row batches, API
+keys, 2 Hz schedule and search effort as the expanded-window run above.
+The comparison uses Antfly v0.3.x at
+`4ede761f6aeb0172a283ec54c57cdc21e6df7640`. The host ran
+other compiler jobs during part of the experiment. The four-vCPU, 8 GiB
+guest ran only this database, on a fresh writable volume at 6,000 read
+IOPS. The run adds a loopback health endpoint and memory sampling. Treat
+differences across these two builds as descriptive.
+
+Use the stripped Linux arm64 ReleaseFast binary built with
+`zig build -j2 antfly -Dtarget=aarch64-linux-musl -Doptimize=fast -Dstrip=true -Dantfly-version=0.3.12-walmem.4ede761f6a`.
+The executable SHA-256 was
+`2c168f2af593631919595845b1d032b914a42589db757af0a44b5537fb1b2b7f`.
+Replace the executable in the previous image and verify its hash and
+execute permission inside the new image. Use the full local Docker image
+ID for `IMAGE_ID` and the earlier `d09f9b7d9b` receipt directory for
+`CONTROL`. From `evaluations/archive`, run
+
+```sh
+python3 matched_passage_vm.py --engine antfly --antfly-image "$IMAGE_ID" \
+  --antfly-dense-candidate --corpus "$CORPUS" --workload "$WORKLOAD" \
+  --out "$OUT" --memory-timeline --serving-memory --read-iops 6000
+python3 matched_passage_report.py "$OUT" --resident "$OUT/1-antfly/resident.jsonl" \
+  --compare-dense "$CONTROL" --queries "$CORPUS/queries.json"
+```
+
+The runner samples process RSS and selected server gauges between
+passes and about once per minute during replacement. It records cgroup
+memory every 20 seconds separately. The server refreshes its cached
+metrics on a five-second interval. Scrapes can lag process readings.
+A 256-row synthetic check completed its writes before the first refresh.
+A 4,096-row check observed 998,064 WAL bytes after the refresh and
+797,056 after recovery. Both checks verified ordered dense results under
+a tenant filter across restart.
+
+Serving WAL bytes include individual nodes, transaction chunks, reserved
+pool pages and replay buffers. Live pooled nodes are already included in
+reserved pages. Source payloads have a separate charge. This run left
+experimental WAL pooling and read-time trimming off. The measurements
+cannot isolate either mechanism's effect. Cache charges, resource
+reservations and process RSS overlap. Subtracting them cannot establish
+the size of an allocation leak.
+
+### Results with serving WAL counters
+
+The initial index reached 290,936 rows in 252.51 s. The last replacement
+write finished at 5,108.79 s. Both replacement indexes reached 3,901,463
+rows in the same process at 5,125.19 s (761 rows/s), 16.40 s later.
+The cutover probe took 3.17 s. All 408 baseline and 10,251 replacement
+reads completed without skips, errors, empty responses or ineligible hits.
+All three scored passes also had zero ineligible hits.
+
+| Operation | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) | Recall@20 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Replacement batch write (30,481 calls) | 138 | 290 | 395 | 4,430 | — |
+| Scheduled active read | 45 | 153 | 342 | 3,339 | — |
+| First lexical pass | 123 | 212 | 794 | 1,659 | 13.82% |
+| First dense pass | 602 | 2,311 | 3,694 | 9,567 | 26.87% |
+| First hybrid pass | 404 | 2,394 | 3,813 | 8,570 | 28.76% |
+
+Against the earlier expanded-window run, first dense p95 fell 48.1%
+(paired 95% interval −56.9% to −18.7%). Median latency rose from 429
+to 602 ms and convergence took 11.2% longer. Recall@20 changed by +1.19
+percentage points (−0.64 to +3.11). The paired intervals cover variation
+among questions within this pair of runs. The first dense p95 remained
+above the matched PostgreSQL reference of 795 ms.
+
+Baseline through cutover included 21,337,923 device reads (158.05 GB)
+and 429,466 writes (130.17 GB). Sampled peak filesystem growth was
+26.71 GB. Storage after restart was 25.10 GB. During the 363 s covered
+by 19 first-dense-pass samples, the cgroup recorded 1,270,193 major faults
+and 2,639,629 file refaults. Cgroup file memory fell from 2.04 to
+1.41 GiB. These counters cover all files.
+
+The 85 replacement memory samples had no missed scrapes. The following
+phase readings are in MiB. The before-replacement sample precedes the
+scheduled baseline. The pre-restart reading follows an additional replay
+of the original query cohort.
+
+| Phase | Anonymous RSS | Resource charges | LSM cache | Serving WAL | Source payload charge | HBC node metadata charge |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Before replacement | 1,405.12 | 391.62 | 241.67 | 90.07 | 67.50 | 76.53 |
+| Cutover | 5,247.05 | 1,842.73 | 1,109.92 | 141.74 | 197.50 | 332.12 |
+| After lexical | 4,884.55 | 1,750.74 | 1,345.58 | 141.74 | 119.43 | 271.95 |
+| After dense | 5,846.38 | 2,268.56 | 1,620.99 | 141.74 | 237.50 | 329.00 |
+| After hybrid | 6,440.50 | 2,273.99 | 1,620.99 | 141.74 | 237.50 | 329.02 |
+| Before restart | 6,500.00 | 2,200.53 | 1,620.99 | 141.74 | 237.50 | 330.24 |
+| Recovered | 1,274.75 | 502.86 | 345.14 | 124.22 | 157.49 | 0.00 |
+| Repeat 1 | 2,934.53 | 2,071.91 | 1,621.01 | 124.22 | 121.28 | 325.60 |
+| Repeat 2 | 2,972.50 | 2,158.31 | 1,621.01 | 124.22 | 121.28 | 330.17 |
+| Repeat 3 | 3,078.58 | 2,160.69 | 1,620.98 | 124.22 | 121.28 | 330.17 |
+
+Shutdown took 1.13 s. The service answered after 0.38 s and both
+coverage and ordered probes passed by 14.17 s. The three recovered
+dense p95s were 943, 212 and 160 ms. All 1,224 ordered page lists
+matched their first-pass counterparts.
+
+At nearly equal LSM occupancy before restart and after repeat 3,
+anonymous RSS differed by 3,421 MiB. Serving WAL allocation differed
+by 17.52 MiB. Its pre-restart total included 62.90 MiB in nodes and
+78.85 MiB in transaction chunks. The recovered log used replay buffers.
+During hybrid search alone RSS grew 594 MiB while measured resource
+charges rose 5 MiB. This rules out growth in live serving WAL bytes as
+the main explanation. It leaves allocator retention and allocations
+outside the counters unresolved. No matching sampled posting or HBC
+batch log entries were available, so their sizes remain unknown.
