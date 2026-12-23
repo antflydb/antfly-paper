@@ -799,3 +799,49 @@ from 203 / 181 MB to 104 / 106 MB. With the LSM shift alone, increasing
 the posting allowance instead gave a paired p95 change of +4.5%
 (+2.0% to +7.4%). The effect depended on the other settings. These
 prefix results do not establish a production default or a full-corpus win.
+
+### Cold restart and I/O scheduling stress test
+
+These measurements use a 300 read IOPS cap on the 4-vCPU, 8-GiB VM.
+They are separate from the 6,000-IOPS qualification. The initial attempt
+to load A at 300 IOPS received HTTP 429 after the 196,608-row progress
+sample. For the cold-read diagnostic, prepare all 290,936 A rows at
+6,000 IOPS, verify both indexes, then stop the database. Preserve the
+`expanded64-posting` settings on `d09f9b7d9b` and vary only
+`ANTFLY_EXPERIMENT_STORAGE_IO` across clones of a single stopped seed.
+
+For each isolated copy, sync and request eviction from the guest page
+cache for all files in that volume. Check residency with `mincore`
+before starting. All four trials observed zero resident pages on those
+files. Check the 300-IOPS device cap, time the first correct acknowledged
+document from start and check the foreign-tenant and missing-key controls.
+Issue the first eight post-change filters with A embeddings at two
+arrivals/s. Compare all 100 ordered IDs, tenant scope and pages per query
+with the saved seed responses. Read counters cover the entire container.
+
+| Scheduler | First document (s) | Cold wave (s) | Reads | MB read |
+| --- | ---: | ---: | ---: | ---: |
+| Off | 1.043 | 34.805 | 10,470 | 632 |
+| On | 1.038 | 34.594 | 10,410 | 630 |
+| On | 1.040 | 34.787 | 10,470 | 631 |
+| Off | 1.040 | 33.890 | 10,200 | 629 |
+
+All 32 responses matched. The scheduler did not produce a repeatable
+reduction. At wave end the server reported no running or completed LSM
+compactions. At the next sample 20 s later each trial had one running
+compaction with 294 MB of input. That observation does not establish
+the source of the reads during the wave.
+
+In another fresh run, six idle intervals following the document probes
+accounted for 27,409 reads over 92.0 s, before the first dense request.
+The following eight-query wave took 15.94 s. The idle interval changes
+both background progress and cache residency. It does not isolate their
+individual effects.
+
+The same run then acknowledged 16,384 B rows with a 94 ms batch p95.
+All 22 scheduled A reads succeeded with a 515 ms p95 and no skips. The
+B applied and target sequences were both 128 before shutdown. The next
+cold wave after restart took 37.86 s. The first sequence sample was
+0/0 and the last 128/128. No sample established a positive backlog
+during the wave, so this is not evidence of search performance during
+active replay.
