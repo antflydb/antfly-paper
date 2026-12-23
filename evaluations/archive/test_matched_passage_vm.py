@@ -1,12 +1,160 @@
+import json
 import os
+import tempfile
 import unittest
 import uuid
+from pathlib import Path
 
 from compare import load
 from matched_passage_vm import check_cap
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_paired_dense_uses_same_queries_and_signed_units(self):
+        import hashlib
+
+        from matched_passage_report import FINGERPRINT, paired_dense
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            queries = root / "queries.json"
+            qs = [
+                dict(question=str(i % 90), id=str(i), phase="after-schema-change")
+                for i in range(408)
+            ]
+            queries.write_text(json.dumps(qs))
+            for name, score, seconds in (("control", 0.25, 2), ("run", 0.5, 1)):
+                folder = root / name / "1-antfly" / "rankings"
+                folder.mkdir(parents=True)
+                protocol = dict(
+                    order=["antfly"],
+                    prepared_sha256=FINGERPRINT,
+                    pilot=False,
+                    queries_sha256=hashlib.sha256(queries.read_bytes()).hexdigest(),
+                )
+                (root / name / "protocol.json").write_text(json.dumps(protocol))
+                label = "b-after-schema-change-dense"
+                pages = {q["id"]: ["private"] for q in qs}
+                (folder / f"{label}.json").write_text(json.dumps(pages))
+                (folder / f"{label}-seconds.json").write_text(
+                    json.dumps([seconds] * len(qs))
+                )
+                quality = dict(
+                    k=20, recall=score, per_query={k: dict(recall=score) for k in pages}
+                )
+                results = {label: dict(p95_seconds=seconds, quality=quality)}
+                (folder / "result.json").write_text(json.dumps(dict(results=results)))
+            actual = paired_dense(root / "control", root / "run", queries)
+            self.assertEqual(actual["p95_change_pct_ci"], [-50, -50])
+            self.assertEqual(actual["recall_change_pp_ci"], [25, 25])
+            self.assertNotIn("private", json.dumps(actual))
+            (folder / f"{label}.json").write_text(json.dumps(pages, sort_keys=True))
+            with self.assertRaises(ValueError):
+                paired_dense(root / "control", root / "run", queries)
+
+    def test_dense_repeats_recheck_order_and_never_export_pages(self):
+        from matched_passage_report import dense_repeats
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            effort = root / "effort"
+            effort.mkdir()
+            self.assertIsNone(dense_repeats(root))
+            pages = {str(i): [f"private{i}", "second"] for i in range(408)}
+            (root / "b-after-schema-change-dense.json").write_text(json.dumps(pages))
+            series = [
+                dict(index=i, effort=50, ms=100, pages=v)
+                for i, v in enumerate(pages.values())
+            ]
+            summaries = []
+            for n in (1, 2, 3):
+                if n == 3:
+                    series[0]["pages"].reverse()
+                (effort / f"repeat-{n}.jsonl").write_text(
+                    "\n".join(map(json.dumps, series))
+                )
+                summaries.append(
+                    dict(
+                        pass_number=n,
+                        ordered_page_matches=408,
+                        all_queries={"p95_ms": 100},
+                    )
+                )
+            summary = effort / "repeats.json"
+            summary.write_text(json.dumps(summaries))
+            with self.assertRaises(ValueError):
+                dense_repeats(root)
+            summaries[2]["ordered_page_matches"] = 407
+            summary.write_text(json.dumps(summaries))
+            report = dense_repeats(root)
+            self.assertEqual(
+                [r["ordered_page_matches"] for r in report], [408, 408, 407]
+            )
+            self.assertNotIn("private", json.dumps(report))
+            summary.write_text(json.dumps(summaries[:2]))
+            with self.assertRaises(ValueError):
+                dense_repeats(root)
+
+    def test_dense_candidate_matches_retained_treatment(self):
+        from matched_passage_vm import dense_candidate_settings
+
+        settings = dense_candidate_settings()
+        self.assertEqual(
+            settings,
+            {
+                "ANTFLY_EXPERIMENT_HOT_POSTING_MIB": 320,
+                "ANTFLY_EXPERIMENT_SNAPSHOT_ORDINAL_WINDOWS": 1,
+                "ANTFLY_EXPERIMENT_ORDINAL_EXPAND": 1,
+                "ANTFLY_EXPERIMENT_ORDINAL_MIB": 64,
+                "ANTFLY_EXPERIMENT_LSM_RELEASE_MIB": 128,
+                "ANTFLY_EXPERIMENT_DENSE_REPLAY_SUBTREES": 1,
+                "ANTFLY_BENCH_HBC_WRITE_PROFILE": 1,
+                "ANTFLY_BENCH_MEMORY_ATTRIBUTION": 1,
+                "ANTFLY_BENCH_MEMORY_ATTRIBUTION_EVERY": 128,
+            },
+        )
+
+    def test_dense_candidate_requires_exact_image_and_running_settings(self):
+        from unittest.mock import patch
+
+        from matched_passage_vm import candidate_image, verify_candidate
+
+        image = "sha256:" + "1" * 64
+        setting = {"ANTFLY_EXPERIMENT_HOT_POSTING_MIB": 320}
+        with patch("matched_passage_vm.docker", return_value=image) as docker:
+            for invalid in ("latest", image[:-1], None):
+                with self.assertRaises(ValueError):
+                    candidate_image(invalid)
+            docker.assert_not_called()
+            self.assertEqual(candidate_image(image), image)
+            docker.side_effect = [image, "320"]
+            verify_candidate("cid", image, setting)
+            docker.side_effect = [image, "256"]
+            with self.assertRaises(RuntimeError):
+                verify_candidate("cid", image, setting)
+            docker.side_effect = ["other"]
+            with self.assertRaises(RuntimeError):
+                verify_candidate("cid", image, setting)
+
+    def test_no_candidate_with_a_different_layout_or_incomplete_corpus(self):
+        from types import SimpleNamespace
+
+        from matched_passage_vm import run
+
+        values = dict(
+            antfly_dense_candidate=True,
+            engine="antfly",
+            pilot=False,
+            antfly_tenant_tables=False,
+        )
+        for change in (
+            dict(pilot=True),
+            dict(engine="postgres"),
+            dict(antfly_tenant_tables=True),
+        ):
+            with self.assertRaises(ValueError):
+                run(SimpleNamespace(**dict(values, **change)))
+
     def test_replacement_summary_separates_repeats_and_private_records(self):
         from matched_passage_report import scored_replacement
 
@@ -28,6 +176,15 @@ class ProtocolTests(unittest.TestCase):
         dense = scores["b-after-schema-change-dense"]["quality"]
         dense["ineligible"] = 2
         result = scored_replacement(scores)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b-after-schema-change-dense-seconds.json"
+            path.write_text(json.dumps([0.1] * 350 + [0.8] * 57 + [2.0]))
+            first = scored_replacement(scores, Path(tmp))["dense"]
+            self.assertEqual(first["p50_ms"], 100)
+            self.assertEqual(first["p100_ms"], 2000)
+            path.write_text(json.dumps([0.2] * 408))
+            with self.assertRaises(ValueError):
+                scored_replacement(scores, Path(tmp))
         self.assertNotIn("private", str(result))
         self.assertEqual(
             result["dense"],

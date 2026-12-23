@@ -641,3 +641,41 @@ The strongest candidate for an ingestion test enables
 alternative placement off. The 598–698 ms first-pass results are
 numerically below PostgreSQL's 795 ms. A matched post-ingestion run
 is needed to support a performance comparison in the paper.
+
+## Fresh ingestion with expanded ordinal windows and a larger posting budget
+
+The test below recreates the selected `expanded64-posting` treatment on a
+fresh volume. Use the stripped Linux arm64 ReleaseFast binary from Antfly
+`d09f9b7d9bdb379d9d91c587c2a6a07cea9cab16` (v0.3.x). Build from Antfly's
+`zig` directory with
+`zig build antfly -Dtarget=aarch64-linux-musl -Doptimize=ReleaseFast -Dstrip=true -j2`.
+Use a local Antfly image with that binary as the entry point and set
+`IMAGE_ID` to its full Docker image ID (`sha256:` plus 64 hex digits).
+Run the following from `evaluations/archive` on the prepared host. Keep
+all output directories private. `CONTROL` is the full trial directory
+from `9db5685bb0`, including the first-pass timing series.
+
+```sh
+python3 matched_passage_vm.py --engine antfly --antfly-image "$IMAGE_ID" \
+  --antfly-dense-candidate --corpus "$CORPUS" --workload "$WORKLOAD" \
+  --out "$OUT" --postcutover-effort --memory-timeline --read-iops 6000
+python3 matched_passage_report.py "$OUT" --resident "$OUT/1-antfly/resident.jsonl" \
+  --compare-dense "$CONTROL" --queries "$CORPUS/queries.json"
+```
+
+The public runner checks the running image and requested settings. The
+five settings above supplement the control's subtree replay, HBC write
+profiling and memory attribution every 128 batches. The same VM, direct
+volume layout, four-bit shared index configuration, API-key readers,
+precomputed vectors and 2 Hz schedule apply. Default search effort is
+0.50. The scored sequence runs lexical, dense and hybrid in order before
+restart. Each pass has 408 variants. The three default dense repeats and
+the effort sweep run after restart. Only the first dense pass is comparable
+to the PostgreSQL post-cutover reference.
+
+The paired comparison resamples the 90 questions 5,000 times with seed
+20261222. Each draw retains every variant of each selected question, then
+recomputes mean recall@20 and the nearest-rank p95 on the resulting sample.
+Intervals describe variation across questions within these two builds.
+They do not quantify run-to-run variation, which includes independent
+index construction and page-cache state.

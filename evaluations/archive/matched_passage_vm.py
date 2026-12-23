@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -62,6 +63,39 @@ def check_cap(lines, device, rate):
         raise RuntimeError("unverified database read cap")
 
 
+def dense_candidate_settings():
+    """Use the retained test's posting treatment with the full trial's tracing."""
+    from retained_posting_ab import MEMORY_ARMS
+
+    return {
+        **{
+            "ANTFLY_EXPERIMENT_" + k: v
+            for k, v in MEMORY_ARMS["expanded64-posting"].items()
+        },
+        "ANTFLY_EXPERIMENT_DENSE_REPLAY_SUBTREES": 1,
+        "ANTFLY_BENCH_HBC_WRITE_PROFILE": 1,
+        "ANTFLY_BENCH_MEMORY_ATTRIBUTION": 1,
+        "ANTFLY_BENCH_MEMORY_ATTRIBUTION_EVERY": 128,
+    }
+
+
+def candidate_image(image):
+    """Accept only an existing immutable local test image, never a moving tag."""
+    if not image or not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+        raise ValueError("candidate requires a full local Docker image ID")
+    if docker("image", "inspect", "-f", "{{.Id}}", image) != image:
+        raise RuntimeError("candidate image mismatch")
+    return image
+
+
+def verify_candidate(container, image, settings):
+    if docker("inspect", "-f", "{{.Image}}", container) != image:
+        raise RuntimeError("running image differs from the candidate")
+    for key, value in settings.items():
+        if docker("exec", container, "printenv", key) != str(value):
+            raise RuntimeError("unexpected candidate setting " + key)
+
+
 def monitor_residency(container, stop, path):
     keys = ("anon", "file", "pgmajfault", "workingset_refault_file")
     with path.open("x") as out:
@@ -81,6 +115,12 @@ def monitor_residency(container, stop, path):
 
 
 def run(args):
+    candidate = getattr(args, "antfly_dense_candidate", False)
+    if candidate and (
+        args.engine != "antfly" or args.pilot or args.antfly_tenant_tables
+    ):
+        raise ValueError("candidate requires a full Antfly trial with a shared index")
+    settings = dense_candidate_settings() if candidate else {}
     guest = json.loads(docker("info", "--format", "{{json .}}"))
     if (
         guest["OSType"] != "linux"
@@ -99,6 +139,9 @@ def run(args):
     images = {}
     for engine, image in (("antfly", args.antfly_image), ("postgres", PG)):
         if engine not in order:
+            continue
+        if candidate:
+            images[engine] = candidate_image(image)
             continue
         subprocess.run(["docker", "pull", image], check=True)
         info = json.loads(docker("image", "inspect", image))[0]
@@ -125,6 +168,7 @@ def run(args):
             "device": args.device,
             "prepared_sha256": FINGERPRINT,
             "images": images,
+            **({"measurement_settings": settings} if candidate else {}),
             "guest_cpus": guest["NCPU"],
             "guest_memory_bytes": guest["MemTotal"],
             "guest_kernel": guest["KernelVersion"],
@@ -171,6 +215,7 @@ def run(args):
                 "type=volume,destination=/antflydb",
                 "-e",
                 "ANTFLY_BOOTSTRAP_ADMIN_PASSWORD",
+                *[part for k, v in settings.items() for part in ("-e", f"{k}={v}")],
                 images[engine],
                 "standalone",
                 "--host",
@@ -201,6 +246,9 @@ def run(args):
         container = docker(*cmd, env=env)
         complete = False
         try:
+            if candidate:
+                verify_candidate(container, images[engine], settings)
+                publish(folder / "applied.json", settings)
             mount = "/antflydb" if engine == "antfly" else "/var/lib/postgresql"
             mounts = docker("exec", container, "cat", "/proc/self/mountinfo")
             (device,) = [
@@ -357,6 +405,11 @@ if __name__ == "__main__":
     for arg in ("corpus", "workload", "out"):
         parser.add_argument("--" + arg, type=Path, required=True)
     parser.add_argument("--antfly-image")
+    parser.add_argument(
+        "--antfly-dense-candidate",
+        action="store_true",
+        help="Qualify expanded64-posting on a fresh volume with a local sha256 image ID",
+    )
     parser.add_argument("--engine", choices=("postgres", "antfly"))
     parser.add_argument("--pilot", action="store_true")
     parser.add_argument(
@@ -381,7 +434,7 @@ if __name__ == "__main__":
     ) and (args.pilot or args.engine != "antfly"):
         parser.error("Antfly diagnostics require --engine antfly and a full trial")
     if args.engine != "postgres" and not args.antfly_image:
-        parser.error("Antfly requires a released image")
+        parser.error("Antfly requires --antfly-image")
     if args.pilot and not args.engine:
         parser.error("specify one pilot engine")
     os.umask(0o077)

@@ -1,12 +1,15 @@
 """Export aggregate measurements only. Never emit source records, queries or responses."""
 
 import argparse
+import hashlib
 import json
 import math
+import random
 from pathlib import Path
 
 from arrival_schedule import TRAFFIC_PROTOCOL
 from matched_passage_vm import FINGERPRINT, check_cap
+from postcutover_effort import percentile, question_key
 from trial_storage import storage_metrics
 
 
@@ -74,7 +77,7 @@ def write_latency(r):
     }
 
 
-def scored_replacement(results):
+def scored_replacement(results, rankings=None):
     """Keep the first filtered pass separate from warm effort diagnostics."""
     out = {}
     for mode in ("lexical", "dense", "hybrid"):
@@ -96,7 +99,125 @@ def scored_replacement(results):
             recall_at_20=q["recall"],
             ineligible=q["ineligible"],
         )
+        if rankings is not None:
+            path = rankings / f"b-after-schema-change-{mode}-seconds.json"
+            if path.exists():
+                times = sorted(json.loads(path.read_text()))
+                if (
+                    len(times) != row["queries"]
+                    or any(not 0 < t < math.inf for t in times)
+                    or times[math.ceil(len(times) * 0.95) - 1] != row["p95_seconds"]
+                ):
+                    raise ValueError("invalid first-pass timing series")
+                out[mode].update(
+                    {
+                        f"p{p}_ms": 1000 * times[math.ceil(len(times) * p / 100) - 1]
+                        for p in (50, 99, 100)
+                    }
+                )
     return out
+
+
+def dense_repeats(rankings):
+    """Check all three recovered passes against the same run's first page lists."""
+    effort = rankings / "effort"
+    if not (effort / "repeats.json").exists():
+        return None
+    first = json.loads((rankings / "b-after-schema-change-dense.json").read_text())
+    reference = list(first.values())  # compare.replay writes in frozen query order.
+    summaries = json.loads((effort / "repeats.json").read_text())
+    if len(reference) != 408 or len(summaries) != 3:
+        raise ValueError("incomplete dense comparison")
+    passes = []
+    for number, summary in enumerate(summaries, 1):
+        path = effort / f"repeat-{number}.jsonl"
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        if len(rows) != 408 or any(
+            r["index"] != i or r["effort"] != 50 or not 0 < r["ms"] < math.inf
+            for i, r in enumerate(rows)
+        ):
+            raise ValueError("invalid repeat schedule")
+        matches = sum(
+            r["pages"] == pages for r, pages in zip(rows, reference, strict=True)
+        )
+        times = sorted(r["ms"] for r in rows)
+        p95 = times[math.ceil(len(times) * 0.95) - 1]
+        if (
+            summary["pass_number"] != number
+            or summary["ordered_page_matches"] != matches
+            or summary["all_queries"]["p95_ms"] != p95
+        ):
+            raise ValueError("repeat measurements disagree with journal")
+        passes.append(
+            dict(pass_number=number, ordered_page_matches=matches, p95_ms=p95)
+        )
+    return passes
+
+
+def paired_dense(control, candidate, query_file):
+    """Resample whole questions, preserving their paired variants and weights."""
+    raw = query_file.read_bytes()
+    queries = [q for q in json.loads(raw) if q["phase"] == "after-schema-change"]
+    ids = [q["id"] for q in queries]
+    groups = {}
+    for i, q in enumerate(queries):
+        groups.setdefault(question_key(q), []).append(i)
+    if len(groups) != 90 or len(ids) != 408 or len(set(ids)) != 408:
+        raise ValueError("unexpected paired cohort")
+
+    def series(root):
+        p = json.loads((root / "protocol.json").read_text())
+        if (
+            p["order"] != ["antfly"]
+            or p["pilot"]
+            or p["prepared_sha256"] != FINGERPRINT
+            or p["queries_sha256"] != hashlib.sha256(raw).hexdigest()
+        ):
+            raise ValueError("mismatched input for dense comparison")
+        folder = root / "1-antfly" / "rankings"
+        label = "b-after-schema-change-dense"
+        order = json.loads((folder / f"{label}.json").read_text())
+        times = json.loads((folder / f"{label}-seconds.json").read_text())
+        row = json.loads((folder / "result.json").read_text())["results"][label]
+        q = row["quality"]
+        if (
+            list(order) != ids
+            or len(times) != len(ids)
+            or any(not 0 < t < math.inf for t in times)
+            or percentile(times, 0.95) != row["p95_seconds"]
+            or q["k"] != 20
+            or q["per_query"].keys() != order.keys()
+        ):
+            raise ValueError("dense pass differs from frozen query schedule")
+        scores = [q["per_query"][k]["recall"] for k in ids]
+        if any(not 0 <= v <= 1 for v in scores) or not math.isclose(
+            sum(scores) / len(scores), q["recall"]
+        ):
+            raise ValueError("inconsistent dense recall")
+        return times, scores
+
+    old_t, old_q = series(control)
+    new_t, new_q = series(candidate)
+    rng = random.Random(20261222)
+    clusters = list(groups.values())
+    recall, latency = [], []
+    for _ in range(5000):
+        idx = [i for g in rng.choices(clusters, k=len(clusters)) for i in g]
+        recall.append(100 * sum(new_q[i] - old_q[i] for i in idx) / len(idx))
+        latency.append(
+            100
+            * (
+                percentile([new_t[i] for i in idx], 0.95)
+                / percentile([old_t[i] for i in idx], 0.95)
+                - 1
+            )
+        )
+    return dict(
+        recall_change_pp=100 * (sum(new_q) - sum(old_q)) / len(ids),
+        recall_change_pp_ci=[percentile(recall, p) for p in (0.025, 0.975)],
+        p95_change_pct=100 * (percentile(new_t, 0.95) / percentile(old_t, 0.95) - 1),
+        p95_change_pct_ci=[percentile(latency, p) for p in (0.025, 0.975)],
+    )
 
 
 def dense_residency(samples, lexical_end, dense_end):
@@ -197,7 +318,11 @@ def summarize(root, resident=None):
                 "antfly_b_layout", "shared"
             ):
                 raise ValueError("unexpected Antfly replacement layout")
-        replacement = {} if p["pilot"] else scored_replacement(r["results"])
+        rankings = folder / "rankings"
+        replacement = {} if p["pilot"] else scored_replacement(r["results"], rankings)
+        repeats = (
+            dense_repeats(rankings) if engine == "antfly" and not p["pilot"] else None
+        )
         memory = None
         if resident is not None:
             # Use the original private run directory. A copied file's mtime
@@ -212,6 +337,8 @@ def summarize(root, resident=None):
         passed = (
             read(folder / "exit.json")["code"] == 0
             and recovery.get("ordered_page_matches") == [True, True]
+            and recovery.get("exit_code") == 0
+            and all(row["ordered_page_matches"] == 408 for row in repeats or [])
             and len(recovered) == 2
             and all(
                 counts and all(n == expected for n in counts.values())
@@ -230,6 +357,7 @@ def summarize(root, resident=None):
                 engine=engine,
                 layout=layout,
                 first_replacement_pass=replacement or None,
+                default_dense_repeats=repeats,
                 first_dense_residency=memory,
                 image=p["images"][engine],
                 storage=storage_metrics(folder),
@@ -253,6 +381,8 @@ def summarize(root, resident=None):
                 baseline=baseline,
                 active=active,
                 restart_matches=recovery.get("ordered_page_matches"),
+                shutdown_s=recovery.get("shutdown_s"),
+                service_ready_s=recovery.get("service_ready_s"),
                 restart_verified_s=recovery.get("verified_s"),
                 serving_and_restart_passed=passed,
             )
@@ -263,12 +393,22 @@ def summarize(root, resident=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
+    parser.add_argument("--compare-dense", type=Path, metavar="CONTROL")
+    parser.add_argument(
+        "--queries", type=Path, help="Frozen queries for paired comparison"
+    )
     parser.add_argument(
         "--resident",
         type=Path,
         help="private 20-second cgroup samples from the same Antfly run",
     )
     args = parser.parse_args()
-    print(
-        json.dumps(summarize(args.directory, args.resident), indent=2, allow_nan=False)
-    )
+    if bool(args.compare_dense) != bool(args.queries):
+        parser.error("--compare-dense and --queries must be supplied together")
+    report = summarize(args.directory, args.resident)
+    if args.compare_dense:
+        summarize(args.compare_dense)
+        report["paired_first_dense"] = paired_dense(
+            args.compare_dense, args.directory, args.queries
+        )
+    print(json.dumps(report, indent=2, allow_nan=False))
