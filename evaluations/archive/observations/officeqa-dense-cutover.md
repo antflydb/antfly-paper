@@ -845,3 +845,64 @@ cold wave after restart took 37.86 s. The first sequence sample was
 0/0 and the last 128/128. No sample established a positive backlog
 during the wave, so this is not evidence of search performance during
 active replay.
+
+#### Separating startup work from demand reads
+
+We repeated the off configuration on a second frozen seed. Two copies
+received the eight queries immediately. Two others waited 35 s after
+the document probes, with no search traffic during that interval.
+We sampled guest page residency by file family with `mincore` after
+each interval. The trial persisted only aggregate byte counts.
+
+| Timing | Eight-query wave (s) | Server reads during wave | Vector files resident before first search (MB) |
+| --- | ---: | ---: | ---: |
+| Immediate | 32.57 / 32.45 | 9,800 / 9,725 | Unmeasured |
+| After 35 s idle | 13.83 / 13.51 | 4,170 / 4,110 | 300 / 300 |
+
+Each idle interval incurred another 10,560 reads before search, so
+waiting increased total time to results. Immediately dispatched searches
+left 307 MB of vector files and 124–125 MB of postings resident at wave
+end. The idle intervals alone left about 5 MB of postings resident.
+Residency cannot identify which caller loaded a page or count device reads.
+
+On a third seed we generated the optional compact vector directory during
+load with `ANTFLY_EXPERIMENT_VECTOR_METADATA=1`, kept payload sharing
+off and compared opening that seed with the directory disabled, enabled,
+enabled and disabled. The two enabled cases brought 28.3 MB of directory
+pages into memory. All four left 289.5 MB of vector files resident.
+Disabled waves took 34.20 / 33.98 s (10,284 / 10,213 reads). Enabled
+waves took 34.09 / 34.30 s (10,238 / 10,300 reads). Neither opening
+mode changed the ordered results or established a latency advantage.
+
+### Cache occupancy while writes stop and searches continue
+
+A diagnostic on Antfly v0.3.x branch revision `65d3f9cb29` used the four-vCPU,
+8 GiB VM with a 3 GiB container limit, swap disabled for the container
+and 6,000 read IOPS. It used a 256 MiB posting allowance, a 128 MiB LSM
+budget shift and replay subtrees. Four fresh copies of the same 786,432-row
+prefix served the 408 frozen dense requests once before writes. Each trial
+then ingested 65,536 rows into a separate table while issuing two scheduled
+reads per second against the first table. After acknowledgement we ran
+serial reads continuously for at least 70 seconds, checked both tables,
+paused for eight seconds and ran the first 96 searches again.
+
+| Run | Indexed (s) | Reads during writes | Continuous reads | Continuous p95 (ms) | Cache before / after idle (MiB) | Anonymous memory before / after idle (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 50.02 | 100 | 561 | 212 | 560 / 503 | 1,688 / 1,701 |
+| 2 | 48.65 | 97 | 572 | 201 | 560 / 508 | 1,666 / 1,624 |
+| 3 | 50.41 | 94 | 561 | 206 | 560 / 516 | 1,672 / 1,785 |
+| 4 | 50.01 | 100 | 520 | 213 | 560 / 511 | 1,677 / 1,664 |
+
+Indexed time runs from dispatch through the first observed full text
+and vector counts. All 391 scheduled reads completed. All 4,621 dense
+responses across the four phases matched the seed's ordered results.
+Document and cross-tenant checks passed. Cache charges fell during
+every idle window, while cgroup anonymous memory increased in two.
+These counters measure different things.
+
+Runs 2 and 3 requested `ANTFLY_EXPERIMENT_POST_INGEST_READ_TRIM=1`.
+Review of that revision showed the maintenance tick operated on the
+control-layer resource manager while the linked storage owner held the
+blocks. The linked metrics interface also omitted the trimmed byte
+counter and aggregate data-block occupancy. Treat all four as observations
+of the original path. They cannot establish a causal effect of the flag.
