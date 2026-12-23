@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from engines import filters
 from evidence import score_pages
 from native_documents import publish
+from serving_memory import boundary
 
 # The original score uses omitted API effort (currently 0.50).
 EFFORTS = (50, 46, 43, 40, 37, 34, 30, 25, 20)
@@ -189,6 +190,7 @@ def repeat_default(db, selected, gold, args, observe, out):
             )
         )
         publish(out / "repeats.json", summary)
+        boundary(args, name)
 
 
 def projection_control(db, queries, gold, args, indices, out):
@@ -276,11 +278,23 @@ def profile(db, queries, args, gold, observations, finalists, out):
 
 def run_diagnostic(db, queries, gold, args, observe):
     selected = [q for q in queries if q["phase"] == "after-schema-change"]
-    calibration, heldout = split(selected)
     if len({q["id"] for q in selected}) != len(selected):
         raise ValueError("duplicate queries")
     out = args.out / "effort"
     out.mkdir()
+    if getattr(args, "serving_memory", False) and not args.postcutover_effort:
+        publish(
+            out / "protocol.json",
+            dict(
+                efforts=[50],
+                k=args.k,
+                depth=args.depth,
+                all_queries=len(selected),
+                repeats_only=True,
+            ),
+        )
+        return repeat_default(db, selected, gold, args, observe, out)
+    calibration, heldout = split(selected)
     protocol = dict(
         efforts=EFFORTS,
         k=args.k,

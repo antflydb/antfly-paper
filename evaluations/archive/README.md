@@ -383,6 +383,18 @@ independent cold starts.
 Container lifetime resource counters include the extra work. Compare the
 original latency receipt separately from this warm diagnostic.
 
+For post-ingestion memory attribution on a local Antfly candidate image,
+use `--engine antfly --antfly-dense-candidate --memory-timeline --serving-memory`.
+This requires the serving WAL gauges. It binds the health port to loopback,
+samples replacement progress approximately once a minute and records
+process, cgroup, WAL and cache counters between passes. The recovered
+database runs three default-effort dense repeats. Add `--postcutover-effort`
+only for an additional effort sweep. Keep all raw receipts on the trial host.
+The matched report checks the phase order, WAL accounting and all 408 ordered
+page lists per repeat. Its peak sample uses the counters observed together
+at the highest sampled anonymous process RSS. Resource charges, allocations
+and physical residency can overlap and must be compared separately.
+
 The sweep groups all variants of a normalized question together. It orders
 the groups by SHA-256 of the normalized question and uses the first fifth
 for calibration. It tests the default and eight lower effort settings,

@@ -352,8 +352,19 @@ def summarize(root, resident=None):
                 for k in ("errors", "dropped", "empty", "ineligible")
             )
         )
+        serving = {}
+        if p.get("serving_memory"):
+            from serving_memory import ingest_report, report
+
+            if engine != "antfly" or p["pilot"] or not repeats:
+                raise ValueError("expected complete matched memory trial")
+            serving["serving_memory_bytes"] = report(rankings)
+            serving["replacement_memory"] = ingest_report(
+                folder / "ingest-memory.jsonl", n
+            )
         trials.append(
             dict(
+                **serving,
                 engine=engine,
                 layout=layout,
                 first_replacement_pass=replacement or None,

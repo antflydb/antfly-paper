@@ -24,6 +24,7 @@ from engines import (
 )
 from evidence import fuse, is_pdf_migration, score_pages
 from native_documents import publish
+from serving_memory import boundary
 
 
 def observations(
@@ -311,12 +312,17 @@ def replay(
             times.append(time.monotonic() - start)
         label = f"{gen}-{phase}-{mode}{suffix}"
         if getattr(args, "retrieval_only", False) or (
-            getattr(args, "postcutover_effort", False)
+            (
+                getattr(args, "postcutover_effort", False)
+                or getattr(args, "serving_memory", False)
+            )
             and gen == "b"
             and phase == "after-schema-change"
         ):
             publish(args.out / (label + "-seconds.json"), times)
         (args.out / (label + ".json")).write_text(json.dumps(rankings))
+        if gen == "b" and phase == "after-schema-change":
+            boundary(args, mode)
         by_mode[label] = {
             "queries": len(times),
             "p95_seconds": sorted(times)[math.ceil(0.95 * len(times)) - 1],
@@ -423,6 +429,7 @@ def main():
     p.add_argument("--lifecycle", action="store_true")
     p.add_argument("--lifecycle-container")
     p.add_argument("--profile-latency", action="store_true")
+    p.add_argument("--serving-memory", action="store_true")
     p.add_argument(
         "--postcutover-effort",
         action="store_true",
@@ -443,7 +450,9 @@ def main():
         )
     if args.profile_latency and (args.engine != "antfly" or args.original_only):
         p.error("latency profiles require an Antfly migration")
-    if (args.postcutover_effort or args.antfly_tenant_tables) and (
+    if (
+        args.postcutover_effort or args.antfly_tenant_tables or args.serving_memory
+    ) and (
         args.engine != "antfly"
         or not args.restart_container
         or args.passage_pilot
@@ -642,6 +651,7 @@ def run(args, resources, parser):
     if args.lifecycle:
         wait_for_indexed_rows(a, count, "A")
     a_build_seconds = time.monotonic() - a_started
+    boundary(args, "initial_ready")
     if args.original_only:
         wait_for_indexed_rows(a, count, "A")
         results = replay(a, "a", queries, args, "original", gold)
@@ -807,6 +817,7 @@ def run(args, resources, parser):
     if args.restart_container:
         from passage_recovery import counters
 
+        boundary(args, "before_replacement")
         before_schedule = counters(args.restart_container)
     with (
         arrival_window() as window,
@@ -992,6 +1003,7 @@ def run(args, resources, parser):
                 )
             },
         )
+    boundary(args, "cutover")
     if args.passage_pilot:
         # Exercise all channels and authorization without scoring a partial corpus.
         for q in probes[:8]:
@@ -1035,9 +1047,11 @@ def run(args, resources, parser):
                 for db, g in ((a, "a"), (b, "b"))
             ]
 
+        boundary(args, "before_restart")
         receipt["recovery"] = restart(
             args.restart_container, (a, b), (count, completed), verify_probe
         )
+        boundary(args, "recovered")
     publish(args.out / ("pilot.json" if args.passage_pilot else "result.json"), receipt)
     if args.profile_latency:
         profile_latency_probes(args.out, results, queries, {"a": a, "b": b}, args.depth)
@@ -1055,7 +1069,10 @@ def run(args, resources, parser):
     failed = bool(
         missed or invalid_read or any(r.get("error") for r in baseline + observed)
     )
-    if getattr(args, "postcutover_effort", False) and not invalid_read:
+    if (
+        getattr(args, "postcutover_effort", False)
+        or getattr(args, "serving_memory", False)
+    ) and not invalid_read:
         from postcutover_effort import run_diagnostic
 
         run_diagnostic(b, queries, gold, args, observations)

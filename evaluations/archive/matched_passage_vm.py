@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -96,8 +97,10 @@ def verify_candidate(container, image, settings):
             raise RuntimeError("unexpected candidate setting " + key)
 
 
-def monitor_residency(container, stop, path):
+def monitor_residency(container, stop, path, serving=False):
     keys = ("anon", "file", "pgmajfault", "workingset_refault_file")
+    next_probe = 0
+    ranks = path.parent / "rankings"
     with path.open("x") as out:
         while not stop.wait(20):
             try:
@@ -112,10 +115,40 @@ def monitor_residency(container, stop, path):
             except (subprocess.SubprocessError, OSError, KeyError, ValueError):
                 continue  # A restart can interrupt a sample. The report checks coverage.
             print(json.dumps(dict(t=int(time.time()), **sample)), file=out, flush=True)
+            # Keep the writer and the scheduled client independent of scrapes.
+            # Do not poll the metrics endpoint during the scored passes.
+            progress = ranks / "b-write-progress.json"
+            if (
+                serving
+                and time.monotonic() >= next_probe
+                and progress.is_file()
+                and not (ranks / "cutover-measurements.json").exists()
+            ):
+                import serving_memory
+
+                next_probe = time.monotonic() + 60
+                try:
+                    rows = json.loads(progress.read_text())["acknowledged_rows"]
+                    point = dict(rows=rows, **serving_memory.sample(container))
+                except (
+                    subprocess.SubprocessError,
+                    OSError,
+                    http.client.HTTPException,
+                    KeyError,
+                    ValueError,
+                ):
+                    point = dict(unavailable=True)
+                with (path.parent / "ingest-memory.jsonl").open("a") as probes:
+                    print(json.dumps(point), file=probes)
 
 
 def run(args):
     candidate = getattr(args, "antfly_dense_candidate", False)
+    serving = getattr(args, "serving_memory", False)
+    if serving and (not candidate or not args.memory_timeline):
+        raise ValueError(
+            "serving memory requires the dense candidate and memory timeline"
+        )
     if candidate and (
         args.engine != "antfly" or args.pilot or args.antfly_tenant_tables
     ):
@@ -169,6 +202,7 @@ def run(args):
             "prepared_sha256": FINGERPRINT,
             "images": images,
             **({"measurement_settings": settings} if candidate else {}),
+            **({"serving_memory": True} if serving else {}),
             "guest_cpus": guest["NCPU"],
             "guest_memory_bytes": guest["MemTotal"],
             "guest_kernel": guest["KernelVersion"],
@@ -211,6 +245,7 @@ def run(args):
         ]
         if engine == "antfly":
             cmd += [
+                *(["-p", "127.0.0.1::4200"] if serving else []),
                 "--mount",
                 "type=volume,destination=/antflydb",
                 "-e",
@@ -225,7 +260,8 @@ def run(args):
                 "--auth",
                 "true",
                 "--health",
-                "false",
+                "true" if serving else "false",
+                *(["--health-port", "4200"] if serving else []),
                 "--data-dir",
                 "/antflydb",
             ]
@@ -333,6 +369,8 @@ def run(args):
             ]
             if engine == "antfly":
                 client += ["--access", "api_key"]
+                if serving:
+                    client.append("--serving-memory")
                 if args.postcutover_effort:
                     client.append("--postcutover-effort")
                 if args.antfly_tenant_tables:
@@ -356,6 +394,7 @@ def run(args):
                             container,
                             stop,
                             folder / "resident.jsonl",
+                            serving,
                         )
                     code = subprocess.run(
                         client, env=env, stdout=log, stderr=subprocess.STDOUT
@@ -418,6 +457,11 @@ if __name__ == "__main__":
         help="Record cgroup memory counters every 20 seconds",
     )
     parser.add_argument("--antfly-tenant-tables", action="store_true")
+    parser.add_argument(
+        "--serving-memory",
+        action="store_true",
+        help="Sample serving WAL, process and cache ownership during a full candidate trial and repeat dense search after recovery",
+    )
     parser.add_argument(
         "--postcutover-effort",
         action="store_true",
