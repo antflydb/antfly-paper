@@ -755,3 +755,47 @@ geometric mean of the two directions. Each of 3,000 bootstrap draws
 resamples questions together with their selected variants (seed 19).
 Intervals condition on the observed runs. The seven comparisons are
 exploratory and share controls.
+
+#### Measured pressure comparison on `d09f9b7d9b`
+
+The prefix reached 1,048,576 acknowledged rows in 877.04 s and full
+coverage at 878.19 s. Write p95 was 133.9 ms. All 4,608 timed responses
+and 384 profiles passed the scope and ordering checks. The 96 positions
+covered 77 questions. Each run began with zero resident posting pages in
+the inspected files. The measured cgroup reduction was 654–767 MiB.
+
+Each cell gives p95 in milliseconds for the forward and reverse runs.
+The two p95 values are separate observations.
+
+| Configuration | First | Repeat | After reclaim |
+| --- | ---: | ---: | ---: |
+| Smaller LSM and 320 MiB postings | 290 / 330 | 292 / 255 | 277 / 311 |
+| Smaller LSM | 290 / 288 | 283 / 273 | 297 / 266 |
+| Control | 291 / 290 | 284 / 244 | 294 / 270 |
+| Aligned windows | 228 / 224 | 202 / 216 | 256 / 253 |
+| Lower density threshold | 224 / 218 | 36 / 36 | 48 / 49 |
+| Lower threshold and 64 MiB of mappings | 222 / 217 | 38 / 36 | 50 / 50 |
+| Same plus smaller LSM | 228 / 222 | 37 / 37 | 51 / 48 |
+| Same plus 320 MiB postings | 220 / 218 | 36 / 36 | 43 / 43 |
+
+With windows enabled, lowering the density threshold from 1/8 to 1/16
+reduced repeat p95 by 82.6% (paired 95% interval 81.9–82.9%) and
+post-reclaim p95 by 81.0% (52.5–83.2%). Both lower-threshold profiles
+served all 2,614,748 requested mappings from cache, up from 1,869,056.
+The snapshot was already warm at profile time. Post-reclaim maximum
+latencies still exceeded a second in both runs.
+
+Doubling the mapping allowance to 64 MiB gave a post-reclaim change of
++3.0% (−32.2% to +57.9%). After that change, reducing the LSM limit
+gave −0.7% (−33.8% to +41.2%). The LSM cache held 555 MiB at the end
+of every post-reclaim pass, below the 1,621 and 1,733 MiB soft limits.
+The experiment cannot establish a benefit from the lower LSM ceiling
+when the cache fills.
+
+With all four other changes held fixed, increasing the posting allowance
+from 256 to 320 MiB reduced post-reclaim p95 by 12.9% (1.0–55.5%).
+Device reads fell from 12,850 / 12,717 to 10,308 / 10,366 and bytes read
+from 203 / 181 MB to 104 / 106 MB. With the LSM shift alone, increasing
+the posting allowance instead gave a paired p95 change of +4.5%
+(+2.0% to +7.4%). The effect depended on the other settings. These
+prefix results do not establish a production default or a full-corpus win.
