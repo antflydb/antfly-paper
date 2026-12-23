@@ -33,6 +33,86 @@ def point(n):
 
 
 class ServingMemoryTests(unittest.TestCase):
+    def test_memory_switches_are_independent_and_off_by_default(self):
+        flags = SimpleNamespace()
+        self.assertEqual(matched_passage_vm.memory_settings(flags), {})
+        flags.ordinal_map_mib = 0
+        with self.assertRaisesRegex(ValueError, "require serving"):
+            matched_passage_vm.memory_settings(flags)
+        flags.serving_memory = True
+        self.assertEqual(
+            matched_passage_vm.memory_settings(flags),
+            {"ANTFLY_DENSE_ORDINAL_MAP_MIB": 0},
+        )
+        flags.owner_allocations = flags.rss_trim = True
+        self.assertEqual(len(matched_passage_vm.memory_settings(flags)), 3)
+        flags.ordinal_map_mib = -1
+        with self.assertRaisesRegex(ValueError, "out of range"):
+            matched_passage_vm.memory_settings(flags)
+
+    @patch("serving_memory.sample")
+    def test_fixed_passes_reuse_tenant_constraints_and_check_both_orders(self, sample):
+        args = SimpleNamespace(
+            out=self.root,
+            fixed_memory_passes=2,
+            depth=100,
+            k=20,
+            restart_container="subject",
+        )
+        queries = [{"id": "private", "phase": "after-schema-change"}]
+        gold = {"private": {"eligible": ["eligible"]}}
+        for mode in ("dense", "hybrid"):
+            (self.root / f"b-after-schema-change-{mode}.json").write_text(
+                json.dumps({"private": [mode]})
+            )
+        sample.side_effect = [point(i) for i in range(1, 6)]
+        observe = Mock(side_effect=lambda db, q, gen, mode, depth, k, eligible: [mode])
+        memory.repeat_fixed(args, queries, gold, None, observe)
+        self.assertEqual(observe.call_count, 4)
+        for call in observe.call_args_list:
+            self.assertEqual(call.args[-1], {"eligible"})
+        report = memory.fixed_report(self.root, 2)
+        self.assertEqual(report["hybrid-2"]["RssAnon"], 5)
+        self.assertNotIn("private", json.dumps(report))
+        with self.assertRaisesRegex(ValueError, "missing live linked"):
+            memory.fixed_report(self.root, 2, probe=True)
+        with self.assertRaises(ValueError):
+            memory.fixed_report(self.root, 3)
+        (self.root / "fixed-memory.jsonl").unlink()
+        sample.side_effect = [point(1), point(2)]
+        with self.assertRaisesRegex(ValueError, "changed ordered"):
+            memory.repeat_fixed(args, queries, gold, None, Mock(return_value=["dense"]))
+
+    def test_new_kernel_is_optional_and_units_remain_separate(self):
+        body = metrics() + (
+            "antfly_dense_ordinal_forward_bytes 128\n"
+            "antfly_dense_ordinal_reverse_bytes 64\n"
+            "antfly_dense_ordinal_bypasses_total 21\n"
+            "antfly_dense_probe_enabled 1\n"
+            "antfly_dense_probe_sampled_bytes 8192\n"
+            "antfly_dense_probe_idle_resident_bytes 4096\n"
+            "antfly_dense_probe_private_bytes 100\n"
+        )
+        gauges = memory.parse_gauges(body)
+        self.assertEqual(gauges["ordinal_bypasses"], 21)
+        self.assertNotIn("private", json.dumps(gauges))
+        sample = memory.checked_point(point(1) | gauges, 0)
+        self.assertNotIn("probe_enabled", sample)
+        self.assertNotIn("ordinal_bypasses", sample)
+        self.assertEqual(sample["probe_idle_resident"], 4096)
+        self.assertEqual(sample["ordinal_reverse"], 64)
+        with self.assertRaisesRegex(ValueError, "inconsistent allocation"):
+            memory.parse_gauges(body.replace("8192", "1"))
+        self.assertEqual(memory.parse_gauges(metrics()), WAL)
+
+    def test_structured_batch_log_only_reads_numeric_message(self):
+        msg = "antfly_bench_posting_memory roots=1 overlays=0 value_blob_bytes=1 hot_leaf_bytes=9"
+        series = memory.batch_counters(
+            [json.dumps({"msg": msg, "extra": "private"}).encode(), b"{antfly_bench_"]
+        )
+        self.assertEqual(series["posting"]["last"]["hot_leaf_bytes"], 9)
+        self.assertNotIn("private", json.dumps(series))
+
     def test_batch_log_only_reports_fixed_numeric_fields(self):
         rows = memory.batch_counters(
             [

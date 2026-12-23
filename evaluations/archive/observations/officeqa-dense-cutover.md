@@ -1073,3 +1073,29 @@ charges rose 5 MiB. This rules out growth in live serving WAL bytes as
 the main explanation. It leaves allocator retention and allocations
 outside the counters unresolved. No matching sampled posting or HBC
 batch log entries were available, so their sizes remain unknown.
+
+### Fixed-index memory attribution protocol
+
+The following controls require an instrumented kernel. The trial above
+predates them. Add `--fixed-memory-passes 3` to the matched serving-memory
+command. After scoring and before restart, the driver records a baseline
+and runs three cycles of the same 408 dense queries followed by the same
+408 hybrid queries without writes. Every query uses the original eligibility
+set and must return its original ordered pages. Any mismatch fails the run.
+The report exports only the fixed phase names and aggregate byte counters.
+The additional requests affect cache warmth at restart. Compare recovery
+only across runs using the same number of passes.
+
+Run the unchanged configuration first. Vary one switch per subsequent run.
+
+| Switch | Diagnostic |
+| --- | --- |
+| `--owner-allocations` | Compare requested live bytes with sampled resident pages that have no live overlap in the linked storage owner. |
+| `--ordinal-map-mib 0` | Verify the authoritative lookup path when neither ordinal map grows. |
+| `--rss-trim` | Check whether anonymous memory pressure leads to bounded cold-cache release. |
+
+Use the independent uninstrumented trial for latency. The allocation probe
+adds bookkeeping. Historical addresses can be reused by other allocators,
+and its sparse page coverage cannot establish a leak. Compare changes at
+matching phase boundaries. Process memory, manager charges, idle HBC
+workspaces, hot posting reservations and the two map capacities overlap.

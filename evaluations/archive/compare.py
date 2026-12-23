@@ -430,6 +430,7 @@ def main():
     p.add_argument("--lifecycle-container")
     p.add_argument("--profile-latency", action="store_true")
     p.add_argument("--serving-memory", action="store_true")
+    p.add_argument("--fixed-memory-passes", type=int, choices=range(1, 5), default=0)
     p.add_argument(
         "--postcutover-effort",
         action="store_true",
@@ -440,6 +441,8 @@ def main():
     p.add_argument("--pdf-refs", type=Path)
     p.add_argument("--replay-catalog", type=Path)
     args = p.parse_args()
+    if args.fixed_memory_passes and not args.serving_memory:
+        p.error("fixed passes require serving memory")
     if args.lifecycle and (
         not args.retrieval_only
         or args.qps != 2
@@ -1047,6 +1050,10 @@ def run(args, resources, parser):
                 for db, g in ((a, "a"), (b, "b"))
             ]
 
+        if getattr(args, "fixed_memory_passes", 0):
+            from serving_memory import repeat_fixed
+
+            repeat_fixed(args, queries, gold, b, observations)
         boundary(args, "before_restart")
         receipt["recovery"] = restart(
             args.restart_container, (a, b), (count, completed), verify_probe

@@ -359,6 +359,15 @@ def summarize(root, resident=None):
             if engine != "antfly" or p["pilot"] or not repeats:
                 raise ValueError("expected complete matched memory trial")
             serving["serving_memory_bytes"] = report(rankings)
+            if p.get("fixed_memory_passes"):
+                from serving_memory import fixed_report
+
+                serving["fixed_memory_bytes"] = fixed_report(
+                    rankings,
+                    p["fixed_memory_passes"],
+                    p["measurement_settings"].get("ANTFLY_BENCH_OWNER_ALLOCATIONS")
+                    == 1,
+                )
             serving["replacement_memory"] = ingest_report(
                 folder / "ingest-memory.jsonl", n
             )

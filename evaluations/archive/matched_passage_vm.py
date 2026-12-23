@@ -80,6 +80,24 @@ def dense_candidate_settings():
     }
 
 
+def memory_settings(args):
+    extra = {}
+    if getattr(args, "owner_allocations", False):
+        extra["ANTFLY_BENCH_OWNER_ALLOCATIONS"] = 1
+    if getattr(args, "rss_trim", False):
+        extra["ANTFLY_EXPERIMENT_RSS_TRIM"] = 1
+    mib = getattr(args, "ordinal_map_mib", None)
+    if mib is not None:
+        if not 0 <= mib <= 4096:
+            raise ValueError("ordinal map budget out of range")
+        extra["ANTFLY_DENSE_ORDINAL_MAP_MIB"] = mib
+    if (extra or getattr(args, "fixed_memory_passes", 0)) and not getattr(
+        args, "serving_memory", False
+    ):
+        raise ValueError("extra diagnostics require serving memory")
+    return extra
+
+
 def candidate_image(image):
     """Accept only an existing immutable local test image, never a moving tag."""
     if not image or not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
@@ -154,6 +172,8 @@ def run(args):
     ):
         raise ValueError("candidate requires a full Antfly trial with a shared index")
     settings = dense_candidate_settings() if candidate else {}
+    settings.update(memory_settings(args))
+    fixed = getattr(args, "fixed_memory_passes", 0)
     guest = json.loads(docker("info", "--format", "{{json .}}"))
     if (
         guest["OSType"] != "linux"
@@ -203,6 +223,7 @@ def run(args):
             "images": images,
             **({"measurement_settings": settings} if candidate else {}),
             **({"serving_memory": True} if serving else {}),
+            **({"fixed_memory_passes": fixed} if fixed else {}),
             "guest_cpus": guest["NCPU"],
             "guest_memory_bytes": guest["MemTotal"],
             "guest_kernel": guest["KernelVersion"],
@@ -371,6 +392,8 @@ def run(args):
                 client += ["--access", "api_key"]
                 if serving:
                     client.append("--serving-memory")
+                if fixed:
+                    client.extend(["--fixed-memory-passes", str(fixed)])
                 if args.postcutover_effort:
                     client.append("--postcutover-effort")
                 if args.antfly_tenant_tables:
@@ -461,6 +484,12 @@ if __name__ == "__main__":
         help="Record cgroup memory counters every 20 seconds",
     )
     parser.add_argument("--antfly-tenant-tables", action="store_true")
+    parser.add_argument(
+        "--fixed-memory-passes", type=int, choices=range(1, 5), default=0
+    )
+    parser.add_argument("--owner-allocations", action="store_true")
+    parser.add_argument("--rss-trim", action="store_true")
+    parser.add_argument("--ordinal-map-mib", type=int)
     parser.add_argument(
         "--serving-memory",
         action="store_true",

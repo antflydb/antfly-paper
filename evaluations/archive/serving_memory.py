@@ -22,9 +22,20 @@ SLICES = (
     "lsm.wal_retention",
     "lsm.compaction_work",
 )
+DENSE_MEMORY = (
+    "ordinal_forward",
+    "ordinal_reverse",
+    "ordinal_limit",
+    "hot_posting",
+    "idle_workspace",
+    "probe_live",
+    "probe_sampled",
+    "probe_idle_resident",
+)
 GAUGES = {
     **{f'antfly_resource_used_bytes{{slice="{s}"}}': s for s in SLICES},
     **{f"antfly_dense_serving_wal_{k}_bytes": k for k in WAL},
+    **{f"antfly_dense_{k}_bytes": k for k in DENSE_MEMORY},
     "antfly_lsm_cache_used_bytes": "lsm_cache",
     "antfly_lsm_cache_data_block_used_bytes": "lsm_data",
     "antfly_resource_host_memory_used_bytes": "charged",
@@ -32,6 +43,10 @@ GAUGES = {
     "antfly_full_text_heap_segment_bytes": "text_heap",
     "antfly_process_malloc_allocated_bytes": "malloc_allocated",
     "antfly_process_malloc_zone_bytes": "malloc_reserved",
+}
+COUNTERS = {
+    "antfly_dense_probe_enabled": "probe_enabled",
+    "antfly_dense_ordinal_bypasses_total": "ordinal_bypasses",
 }
 REQUIRED = set(WAL) | {"RssAnon", "VmRSS", "anon", "file"}
 BYTES = set(GAUGES.values()) | REQUIRED | {"RssFile"}
@@ -65,6 +80,17 @@ HBC = re.compile(
 def batch_counters(lines):
     result = {}
     for line in lines:
+        if b"antfly_bench_" not in line:
+            continue
+        if line.lstrip().startswith(b"{"):
+            try:
+                record = json.loads(line)
+            except (ValueError, UnicodeDecodeError):
+                continue
+            message = record.get("msg", record.get("message"))
+            if not isinstance(message, str):
+                continue
+            line = message.encode()
         if match := POSTING.search(line):
             name, fields = (
                 "posting",
@@ -111,13 +137,17 @@ def parse_gauges(text):
     result = {}
     for line in text.splitlines():
         name, _, value = line.partition(" ")
-        if name not in GAUGES:
+        key = GAUGES.get(name) or COUNTERS.get(name)
+        if key is None:
             continue
-        key = GAUGES[name]
         if key in result or not re.fullmatch("[0-9]+", value):
             raise ValueError("invalid serving gauge " + key)
         result[key] = int(value)
     check_wal(result)
+    if result.get("probe_enabled", 0) not in (0, 1):
+        raise ValueError("invalid allocation probe state")
+    if result.get("probe_idle_resident", 0) > result.get("probe_sampled", 0):
+        raise ValueError("inconsistent allocation sample")
     return result
 
 
@@ -165,12 +195,17 @@ def boundary(args, phase):
         return
     if phase not in PHASES:
         raise ValueError("unrecognized measurement phase")
+    point = sample_boundary(args)
+    with (args.out / "serving-memory.jsonl").open("a") as out:
+        print(json.dumps(dict(phase=phase, **point)), file=out)
+
+
+def sample_boundary(args):
     # Bound retries outside timed passes. This also handles a stale port
     # binding immediately after restart and a concurrent pool resize.
     for attempt in range(3):
         try:
-            point = sample(args.restart_container)
-            break
+            return sample(args.restart_container)
         except (
             OSError,
             http.client.HTTPException,
@@ -180,8 +215,65 @@ def boundary(args, phase):
             if attempt == 2:
                 raise
             time.sleep(0.5)
-    with (args.out / "serving-memory.jsonl").open("a") as out:
-        print(json.dumps(dict(phase=phase, **point)), file=out)
+
+
+def fixed_phases(count):
+    if type(count) is not int or not 1 <= count <= 4:
+        raise ValueError("invalid fixed pass count")
+    yield "start", None
+    for i in range(1, count + 1):
+        for mode in ("dense", "hybrid"):
+            yield f"{mode}-{i}", mode
+
+
+def repeat_fixed(args, queries, gold, engine, observe):
+    """Outside timed passes, before restarting. Never retain extra result lists."""
+    selected = [q for q in queries if q["phase"] == "after-schema-change"]
+    ids = {q["id"] for q in selected}
+    if not selected or len(ids) != len(selected):
+        raise ValueError("invalid fixed query cohort")
+    references = {}
+    for mode in ("dense", "hybrid"):
+        path = args.out / f"b-after-schema-change-{mode}.json"
+        references[mode] = json.loads(path.read_text())
+        if set(references[mode]) != ids:
+            raise ValueError("missing fixed reference rankings")
+    with (args.out / "fixed-memory.jsonl").open("x") as output:
+        for phase, mode in fixed_phases(args.fixed_memory_passes):
+            if mode:
+                for q in selected:
+                    pages = observe(
+                        engine,
+                        q,
+                        "b",
+                        mode,
+                        args.depth,
+                        args.k,
+                        set(gold[q["id"]]["eligible"]),
+                    )
+                    if pages != references[mode][q["id"]]:
+                        raise ValueError("fixed memory replay changed ordered results")
+            point = sample_boundary(args)
+            print(json.dumps(dict(phase=phase, **point)), file=output, flush=True)
+
+
+def fixed_report(rankings, count, probe=False):
+    rows = (rankings / "fixed-memory.jsonl").read_text().splitlines()
+    result = {}
+    last = 0
+    for (phase, _), raw in zip(fixed_phases(count), rows, strict=True):
+        row = json.loads(raw)
+        if row.get("phase") != phase:
+            raise ValueError("invalid fixed pass order")
+        if probe and (
+            row.get("probe_enabled") != 1
+            or not row.get("probe_sampled")
+            or not row.get("probe_live")
+        ):
+            raise ValueError("missing live linked owner measurement")
+        result[phase] = checked_point(row, last)
+        last = row["end_ns"]
+    return result
 
 
 def checked_point(row, last):
