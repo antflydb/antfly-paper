@@ -906,3 +906,59 @@ control-layer resource manager while the linked storage owner held the
 blocks. The linked metrics interface also omitted the trimmed byte
 counter and aggregate data-block occupancy. Treat all four as observations
 of the original path. They cannot establish a causal effect of the flag.
+
+### Continuous-read reclamation in the linked storage owner
+
+We repeated the four trials on [v0.3.x revision `02c922948e`](https://github.com/antflydb/antfly/commit/02c922948e4a9ff69be7f6285fa036f917a6894c).
+This version sends the maintenance request to the owner of the LSM
+block cache and exports the owner's counters. We verified the stripped
+Linux ARM64 ReleaseFast executable inside the image against its build
+SHA-256 digest, `025cb8291fb350f4310ad6e10d3940ae3addea77c68e0ce8934327cd77dd0c1e`.
+An initial packaging attempt prevented the worker from starting and
+ended before ingest. The measured image restored executable permissions
+to 0755 with the same binary contents.
+
+All four runs used this single binary and fresh copies of one new
+786,432-row seed. The VM, memory limits, 65,536-row second table,
+timing and checks were the same as above. Only
+`ANTFLY_EXPERIMENT_POST_INGEST_READ_TRIM` varied between runs.
+Indexed time includes the wait for both indexes after the last write.
+
+| Run | Trim | Last write (s) | Indexed (s) | Write p95 (ms) | Scheduled reads completed / due | Scheduled p95 (ms) | Continuous reads | Continuous p95 / p99 (ms) | Last 96 p95 (ms) | After idle p95 (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | Off | 50.01 | 53.56 | 179 | 100 / 100 | 1,089 | 659 | 193 / 287 | 161.37 | 198 |
+| 2 | On | 47.77 | 48.01 | 109 | 96 / 96 | 841 | 671 | 194 / 292 | 160.72 | 170 |
+| 3 | On | 47.72 | 48.01 | 107 | 96 / 96 | 717 | 701 | 165 / 187 | 164.91 | 169 |
+| 4 | Off | 48.53 | 48.64 | 111 | 97 / 97 | 812 | 617 | 200 / 296 | 161.85 | 162 |
+
+All 389 scheduled reads completed without skips. The ordered result
+checks passed on 5,053 dense responses across warmup, writes, continuous
+reads and resumed reads. The first and last 96 measurements are subsets
+of the continuous reads. Document and cross-tenant checks passed.
+
+The following memory measurements are in MiB. The trim counter measures
+cache charges released by continuous-read reclamation. The minimum cache
+value is the lowest sample during continuous reads. End and idle samples
+bracket the eight-second pause. Read operations cover the continuous
+interval, whose query count varies by run.
+
+| Run | Trim released | Minimum cache | End cache | End data blocks | End resource charge | End anonymous | Idle cache | Idle anonymous | Read operations |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0 | 559.97 | 560.00 | 416.19 | 755.49 | 1,745.11 | 543.29 | 1,799.95 | 105,212 |
+| 2 | 69.99 | 494.88 | 559.99 | 416.19 | 741.15 | 1,697.11 | 548.46 | 1,720.54 | 124,621 |
+| 3 | 69.99 | 503.52 | 560.00 | 416.22 | 737.47 | 1,691.93 | 548.52 | 1,692.75 | 58,939 |
+| 4 | 0 | 559.97 | 559.99 | 416.21 | 734.64 | 1,707.41 | 525.98 | 1,720.47 | 191,033 |
+
+Both enabled runs released one eighth of the 560 MiB soft limit while
+queries continued. The first samples above 559 MiB after the observed
+minima came 11 and 3 seconds later. The final 96 p95 values ranged from
+160.72 to 164.91 ms across all four runs. Anonymous memory increased
+during all four idle intervals even as cache charges dropped. Cgroup
+anonymous memory and resource charges overlap and have different
+coverage. Their difference does not measure leaked bytes.
+
+These results verify that the scheduler reaches the cache owner. With
+two runs per setting and substantial variation in I/O, they do not
+establish a sustained latency or memory benefit. This experiment uses
+a prefix and a separate write table. It does not qualify the full
+post-ingestion workload or establish a new production default.
