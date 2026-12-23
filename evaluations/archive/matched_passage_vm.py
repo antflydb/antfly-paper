@@ -416,11 +416,15 @@ def run(args):
             receipt = (
                 folder / "rankings" / ("pilot.json" if args.pilot else "result.json")
             )
-            complete = code == 0 and receipt.is_file()
             publish(
                 folder / "exit.json",
                 {"code": code, "terminal_receipt": receipt.is_file()},
             )
+            if serving:
+                from serving_memory import collect_batch_counters
+
+                publish(folder / "batch-memory.json", collect_batch_counters(container))
+            complete = code == 0 and receipt.is_file()
             if not complete:
                 raise RuntimeError(
                     f"{engine} failed qualification, inspect private receipts"

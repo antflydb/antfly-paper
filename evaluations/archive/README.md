@@ -394,6 +394,11 @@ The matched report checks the phase order, WAL accounting and all 408 ordered
 page lists per repeat. Its peak sample uses the counters observed together
 at the highest sampled anonymous process RSS. Resource charges, allocations
 and physical residency can overlap and must be compared separately.
+The cumulative trim counter resets on process restart. After all timed
+passes the runner extracts available HBC and posting counters from sampled
+text batches into `batch-memory.json`. A missing series means no matching
+records were retained. The last batch sample may precede cutover, and
+per-field maxima can occur at different times.
 
 The sweep groups all variants of a normalized question together. It orders
 the groups by SHA-256 of the normalized question and uses the first fifth

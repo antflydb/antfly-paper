@@ -28,6 +28,7 @@ GAUGES = {
     "antfly_lsm_cache_used_bytes": "lsm_cache",
     "antfly_lsm_cache_data_block_used_bytes": "lsm_data",
     "antfly_resource_host_memory_used_bytes": "charged",
+    "antfly_resource_post_ingest_read_trim_bytes": "trim_total",
     "antfly_full_text_heap_segment_bytes": "text_heap",
     "antfly_process_malloc_allocated_bytes": "malloc_allocated",
     "antfly_process_malloc_zone_bytes": "malloc_reserved",
@@ -47,6 +48,52 @@ PHASES = (
     "repeat-2",
     "repeat-3",
 )
+
+# Emitted at sampled text batches. Read after timing, without exporting a
+# log line, arbitrary field name, or document identifier. These series
+# need not coincide with each other or with a phase-boundary scrape.
+POSTING = re.compile(
+    rb"antfly_bench_posting_memory roots=(\d+) overlays=(\d+) "
+    rb"value_blob_bytes=(\d+) hot_leaf_bytes=(\d+)\s*$"
+)
+HBC = re.compile(
+    rb"antfly_bench_hbc_memory nodes=(\d+) quantized=(\d+) vectors=(\d+) "
+    rb"metadata=(\d+) pinned=(\d+) accounted=(\d+)\s*$"
+)
+
+
+def batch_counters(lines):
+    result = {}
+    for line in lines:
+        if match := POSTING.search(line):
+            name, fields = (
+                "posting",
+                ("roots", "overlays", "value_blob_bytes", "hot_leaf_bytes"),
+            )
+        elif match := HBC.search(line):
+            name, fields = (
+                "hbc",
+                ("nodes", "quantized", "vectors", "metadata", "pinned", "accounted"),
+            )
+        else:
+            continue
+        point = dict(zip(fields, map(int, match.groups()), strict=True))
+        series = result.setdefault(name, dict(samples=0, maxima=point.copy()))
+        series["samples"] += 1
+        series["last"] = point
+        for key, value in point.items():
+            series["maxima"][key] = max(series["maxima"][key], value)
+    return result
+
+
+def collect_batch_counters(container):
+    with subprocess.Popen(
+        ["docker", "logs", container], stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+    ) as logs:
+        result = batch_counters(logs.stdout)
+        if logs.wait():
+            raise RuntimeError("failed to collect diagnostic batch counters")
+    return result
 
 
 def check_wal(point):

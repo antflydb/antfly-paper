@@ -33,6 +33,21 @@ def point(n):
 
 
 class ServingMemoryTests(unittest.TestCase):
+    def test_batch_log_only_reports_fixed_numeric_fields(self):
+        rows = memory.batch_counters(
+            [
+                b"private antfly_bench_posting_memory roots=2 overlays=4 value_blob_bytes=24 hot_leaf_bytes=2\n",
+                b"antfly_bench_posting_memory roots=1 overlays=5 value_blob_bytes=12 hot_leaf_bytes=7\n",
+                b"antfly_bench_hbc_memory nodes=1 quantized=2 vectors=3 metadata=4 pinned=5 accounted=6\n",
+                b"antfly_bench_hbc_memory nodes=0 private=39\n",
+            ]
+        )
+        self.assertEqual(rows["posting"]["maxima"]["value_blob_bytes"], 24)
+        self.assertEqual(rows["posting"]["last"]["value_blob_bytes"], 12)
+        self.assertEqual(rows["hbc"]["samples"], 1)
+        self.assertNotIn("private", json.dumps(rows))
+        self.assertEqual(memory.batch_counters([]), {})
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
