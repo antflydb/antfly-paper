@@ -53,6 +53,22 @@ class ServingMemoryTests(unittest.TestCase):
             },
         )
 
+    def test_ordinal_first_fill_and_owner_slabs_are_independent(self):
+        args = SimpleNamespace(antfly_dense_candidate=True, candidate_timing=True)
+        original = matched_passage_vm.candidate_settings(args)
+        for flag in ("owner_slabs", "ordinal_first_fill"):
+            key = "ANTFLY_EXPERIMENT_" + flag.upper()
+            self.assertNotIn(key, original)
+            setattr(args, flag, True)
+            candidate = matched_passage_vm.candidate_settings(args)
+            self.assertEqual(candidate, original | {key: 1})
+            self.assertFalse(any(k.startswith("ANTFLY_BENCH_") for k in candidate))
+            setattr(args, flag, False)
+        with self.assertRaisesRegex(ValueError, "retained"):
+            matched_passage_vm.memory_settings(
+                SimpleNamespace(retained_memory_screen=True, owner_slabs=True)
+            )
+
     def test_adaptive_memory_policies_and_aggregate_scope_labels(self):
         args = SimpleNamespace(
             serving_memory=True,

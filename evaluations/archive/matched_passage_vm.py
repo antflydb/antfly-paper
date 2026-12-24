@@ -89,6 +89,8 @@ SCRATCH_SWITCHES = (
     "io_pressure",
     "flex_replay",
     "transient_admission",
+    "owner_slabs",
+    "ordinal_first_fill",
 )
 
 
