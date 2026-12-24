@@ -9,6 +9,8 @@ import time
 WAL = ("chunks", "nodes", "pool", "pooled_nodes", "replay", "retained")
 SLICES = (
     "dense.source_payload_state",
+    "dense.search_working_set",
+    "lsm.block_table_cache",
     "dense.apply_working_set",
     "dense.vector_block_build_working_set",
     "dense_repair.working_set",
@@ -29,10 +31,24 @@ DENSE_MEMORY = (
     "hot_posting",
     "idle_workspace",
     "probe_live",
+    "probe_small",
+    "probe_medium",
+    "probe_large",
     "probe_sampled",
     "probe_idle_resident",
 )
+DOMAINS = ("construction", "checkpoint", "query")
 GAUGES = {
+    **{
+        f'antfly_resource_budgeted_live_bytes{{slice="{s}"}}': "requested." + s
+        for s in SLICES
+    },
+    **{
+        f"antfly_scratch_{s}{suffix}_bytes": f"scratch_{s}{suffix}"
+        for s in DOMAINS
+        for suffix in ("", "_peak")
+    },
+    "antfly_posting_live_blob_bytes": "posting_live_blob",
     **{f'antfly_resource_used_bytes{{slice="{s}"}}': s for s in SLICES},
     **{f"antfly_dense_serving_wal_{k}_bytes": k for k in WAL},
     **{f"antfly_dense_{k}_bytes": k for k in DENSE_MEMORY},
@@ -44,7 +60,26 @@ GAUGES = {
     "antfly_process_malloc_allocated_bytes": "malloc_allocated",
     "antfly_process_malloc_zone_bytes": "malloc_reserved",
 }
+ACTIVITY = {
+    **{
+        f"antfly_scratch_{s}_{suffix}_total": f"scratch_{s}_{suffix}"
+        for s in DOMAINS
+        for suffix in ("admitted", "denied", "overflow")
+    },
+    **{
+        "antfly_" + k: k
+        for k in (
+            "posting_live_roots",
+            "posting_live_overlays",
+            "posting_superseded_generations",
+            "file_cache_pressured",
+            "file_cache_major_faults_per_second",
+            "file_cache_refaults_per_second",
+        )
+    },
+}
 COUNTERS = {
+    **ACTIVITY,
     "antfly_dense_probe_enabled": "probe_enabled",
     "antfly_dense_ordinal_bypasses_total": "ordinal_bypasses",
 }
@@ -334,6 +369,16 @@ def checked_point(row, last):
     ):
         raise ValueError("invalid memory sample")
     check_wal(point)
+    # The historical report expresses all other fields in bytes. Keep counts
+    # and rates in a separate object. Old receipts need no synthetic zeros.
+    activity = {k: row[k] for k in ACTIVITY.values() if k in row}
+    if (
+        any(type(x) is not int or x < 0 for x in activity.values())
+        or activity.get("file_cache_pressured", 0) > 1
+    ):
+        raise ValueError("invalid scratch or pressure measurement")
+    if activity:
+        point["activity"] = activity
     return point
 
 
@@ -354,7 +399,10 @@ def ingest_report(path, expected):
         previous_rows = rows
         last = row["end_ns"]
         if peak is None or point["RssAnon"] > peak["bytes"]["RssAnon"]:
+            activity = point.pop("activity", None)
             peak = {"rows": rows, "bytes": point}
+            if activity:
+                peak["activity"] = activity
     if not samples:
         raise ValueError("no usable replacement samples")
     return dict(samples=samples, unavailable=unavailable, peak_anonymous=peak)
@@ -374,3 +422,33 @@ def report(rankings):
         result[row["phase"]] = checked_point(row, last)
         last = row["end_ns"]
     return result
+
+
+def separate_activity(serving, settings):
+    # Split before consumers scale all byte gauges to MiB. Counters can reset
+    # at restart. Only a positive sample is evidence of admission.
+    measurements = {}
+    for prefix in ("serving", "fixed"):
+        samples = serving.get(prefix + "_memory_bytes", {})
+        activity = {
+            phase: point.pop("activity")
+            for phase, point in samples.items()
+            if "activity" in point
+        }
+        if activity:
+            serving[prefix + "_memory_activity"] = activity
+            measurements.update(activity)
+    observations = {}
+    for domain in DOMAINS:
+        if not (
+            settings.get("ANTFLY_EXPERIMENT_PHASE_SCRATCH")
+            or settings.get("ANTFLY_EXPERIMENT_" + domain.upper() + "_SCRATCH")
+        ):
+            continue
+        key = f"scratch_{domain}_admitted"
+        counts = [sample[key] for sample in measurements.values() if key in sample]
+        observations[domain] = (
+            "admitted" if any(counts) else "unexercised" if counts else "unmeasured"
+        )
+    if observations:
+        serving["scratch_evidence"] = observations

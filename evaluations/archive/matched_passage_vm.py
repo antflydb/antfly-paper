@@ -80,8 +80,27 @@ def dense_candidate_settings():
     }
 
 
+SCRATCH_SWITCHES = (
+    "phase_scratch",
+    "construction_scratch",
+    "checkpoint_scratch",
+    "query_scratch",
+    "file_pressure",
+)
+
+
 def memory_settings(args):
-    extra = {}
+    extra = {
+        "ANTFLY_EXPERIMENT_" + k.upper(): 1
+        for k in SCRATCH_SWITCHES
+        if getattr(args, k, False)
+    }
+    if extra and getattr(args, "retained_memory_screen", False):
+        raise ValueError("do not change the retained screen control")
+    if getattr(args, "phase_scratch", False) and any(
+        getattr(args, k, False) for k in SCRATCH_SWITCHES[1:4]
+    ):
+        raise ValueError("choose phase scratch or individual scratch settings")
     if getattr(args, "owner_allocations", False):
         extra["ANTFLY_BENCH_OWNER_ALLOCATIONS"] = 1
     if getattr(args, "rss_trim", False):
@@ -544,6 +563,8 @@ if __name__ == "__main__":
         help="Time the local candidate without benchmark flags, profiling or health polling",
     )
     parser.add_argument("--rss-trim", action="store_true")
+    for flag in SCRATCH_SWITCHES:
+        parser.add_argument("--" + flag.replace("_", "-"), action="store_true")
     parser.add_argument("--ordinal-map-mib", type=int)
     parser.add_argument(
         "--serving-memory",

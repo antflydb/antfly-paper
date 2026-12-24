@@ -1144,3 +1144,65 @@ after the screen finishes. The trial's `reader_screen` array keeps both
 controls in execution order. It checks configured map budgets and
 recomputes p50, p95 and p99 from each 96-query pass. The report includes
 aggregate I/O and memory counters. It omits the raw request timings.
+
+### Fixed-memory control on 4002bd7aec
+
+This diagnostic used the v0.3.x storage kernel at `4002bd7aec`, the
+four-bit shared index and the 6,000-read-IOPS guest above. It included
+allocation probes. Keep it separate from timings for a release build.
+
+The initial index was ready in 214.86 s. The replacement covered 3,901,463
+rows at 4,697.17 s, about 9.2 s after the last acknowledged write. All
+408 baseline requests and 9,395 requests during replacement completed,
+with zero skips, errors or ineligible results. The replacement-window
+search p95 was 180.9 ms and write p95 was 286.3 ms.
+
+| First pass after cutover | p95 (ms) | Recall@20 |
+| --- | ---: | ---: |
+| Lexical | 177.5 | 13.69% |
+| Dense | 1,300.3 | 26.40% |
+| Hybrid | 1,208.5 | 29.64% |
+
+The two additional dense passes before restart took 950.7 and 601.9 ms
+at p95. The paired hybrid passes took 868.1 and 802.3 ms. The three dense
+passes after restart took 594.6, 508.4 and 238.4 ms. Each repeat returned
+the same ordered pages as its initial pass. Warmup alone can materially
+affect the result. The first pass missed the PostgreSQL comparator of
+795 ms.
+
+| Boundary | Anonymous RSS (MiB) | Live requested (MiB) | Resource charges (MiB) | LSM cache (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Cutover | 4,864 | 6,265 | 1,815 | 1,066 |
+| Lexical | 4,783 | 5,910 | 1,672 | 1,294 |
+| Dense | 5,163 | 6,397 | 2,218 | 1,621 |
+| Hybrid | 5,107 | 6,298 | 2,113 | 1,621 |
+| Before restart | 5,222 | 6,412 | 2,141 | 1,621 |
+| After recovery | 1,227 | 558 | 468 | 345 |
+| After repeat three | 2,920 | 1,899 | 1,922 | 1,621 |
+
+These measurements overlap. Allocators can reserve untouched virtual
+capacity, and anonymous RSS can include freed memory. The approximately
+594 MiB hybrid increase observed on a prior revision did not recur.
+The seven-arm retained screen reproduced ordered results. Neither map
+grew and RSS trimming released no bytes during that screen. Differences
+between its first and last control make it unsuitable for choosing a map
+budget or enabling trimming.
+
+### Testing lifetime policies
+
+Use fresh volumes with the same input boundary. Add one of
+`--construction-scratch`, `--checkpoint-scratch`, or `--query-scratch`
+to the attribution command, omitting `--retained-memory-screen`.
+Use `--phase-scratch` for all three. Evaluate `--file-pressure`
+independently, then combine it with a supported scratch policy. These
+switches can also be used in otherwise uninstrumented candidate timing.
+Keep any older retained screen on its original settings.
+
+The memory receipts keep byte gauges separate from the `activity` object,
+which contains admissions, denials, overflows, generation counts and
+cgroup pressure signals. Missing measurements on older builds remain
+absent. A zero count of admissions cannot support an estimate of the
+benefit of that domain. Check actual trim bytes for the file-pressure
+experiment. Compare the first dense pass, throughput through readiness,
+ordered results, recall, isolation and recovery before consulting warm
+repeat measurements.

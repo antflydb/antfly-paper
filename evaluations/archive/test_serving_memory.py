@@ -33,6 +33,80 @@ def point(n):
 
 
 class ServingMemoryTests(unittest.TestCase):
+    def test_policy_report_distinguishes_missing_and_idle_from_exercised(self):
+        points = {
+            "cutover": {"charged": 11, "activity": {"scratch_checkpoint_admitted": 0}},
+            "dense": {"activity": {"scratch_query_admitted": 3}},
+        }
+        serving = {"serving_memory_bytes": points}
+        memory.separate_activity(serving, {"ANTFLY_EXPERIMENT_PHASE_SCRATCH": 1})
+        self.assertEqual(points["cutover"], {"charged": 11})
+        self.assertEqual(
+            serving["serving_memory_activity"]["dense"]["scratch_query_admitted"], 3
+        )
+        self.assertEqual(
+            serving["scratch_evidence"],
+            {
+                "construction": "unmeasured",
+                "checkpoint": "unexercised",
+                "query": "admitted",
+            },
+        )
+
+    def test_scratch_settings(self):
+        args = SimpleNamespace(
+            serving_memory=True,
+            antfly_dense_candidate=True,
+            phase_scratch=True,
+            file_pressure=True,
+        )
+        self.assertEqual(
+            matched_passage_vm.memory_settings(args),
+            dict(ANTFLY_EXPERIMENT_PHASE_SCRATCH=1, ANTFLY_EXPERIMENT_FILE_PRESSURE=1),
+        )
+        args.query_scratch = True
+        with self.assertRaisesRegex(ValueError, "individual"):
+            matched_passage_vm.memory_settings(args)
+        args.phase_scratch = args.serving_memory = False
+        args.candidate_timing = True
+        self.assertEqual(
+            matched_passage_vm.candidate_settings(args)[
+                "ANTFLY_EXPERIMENT_QUERY_SCRATCH"
+            ],
+            1,
+        )
+        args.retained_memory_screen = True
+        with self.assertRaisesRegex(ValueError, "control"):
+            matched_passage_vm.memory_settings(args)
+
+    def test_scratch_activity_is_separate_from_bytes(self):
+        body = (
+            metrics()
+            + """antfly_dense_probe_small_bytes 17
+antfly_posting_live_blob_bytes 199
+antfly_posting_superseded_generations 6
+antfly_resource_budgeted_live_bytes{slice="dense.apply_working_set"} 840
+antfly_scratch_construction_peak_bytes 8192
+antfly_scratch_query_overflow_total 7
+antfly_file_cache_pressured 1
+antfly_file_cache_refaults_per_second 1024
+antfly_file_cache_major_faults_per_second 103
+unknown 17
+"""
+        )
+        sample = point(1) | memory.parse_gauges(body)
+        result = memory.checked_point(sample, 0)
+        self.assertEqual(result["requested.dense.apply_working_set"], 840)
+        self.assertEqual(result["scratch_construction_peak"], 8192)
+        self.assertEqual(result["probe_small"], 17)
+        self.assertEqual(result["activity"]["scratch_query_overflow"], 7)
+        self.assertEqual(result["activity"]["file_cache_refaults_per_second"], 1024)
+        self.assertEqual(result["activity"]["posting_superseded_generations"], 6)
+        self.assertNotIn("unknown", result)
+        self.assertNotIn("activity", memory.checked_point(point(1), 0))
+        with self.assertRaisesRegex(ValueError, "pressure"):
+            memory.checked_point(sample | dict(file_cache_pressured=2), 0)
+
     def test_memory_switches_are_independent_and_off_by_default(self):
         flags = SimpleNamespace()
         self.assertEqual(matched_passage_vm.memory_settings(flags), {})

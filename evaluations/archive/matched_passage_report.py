@@ -359,7 +359,7 @@ def summarize(root, resident=None):
         )
         serving = {}
         if p.get("serving_memory"):
-            from serving_memory import ingest_report, report
+            from serving_memory import ingest_report, report, separate_activity
 
             if engine != "antfly" or p["pilot"] or not repeats:
                 raise ValueError("expected complete matched memory trial")
@@ -374,6 +374,7 @@ def summarize(root, resident=None):
                     == 1,
                 )
                 serving["fixed_work"] = fixed_work(rankings, p["fixed_memory_passes"])
+            separate_activity(serving, p["measurement_settings"])
             serving["replacement_memory"] = ingest_report(
                 folder / "ingest-memory.jsonl", n
             )
