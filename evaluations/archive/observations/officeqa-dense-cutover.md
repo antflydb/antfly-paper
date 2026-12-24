@@ -1224,3 +1224,41 @@ memory policy. Report both acknowledgement and searchable throughput.
 The first dense p95 is measured after the lexical pass, before any warm
 repeats or restart. The paired intervals resample questions within this
 schedule. They do not estimate variation across independent ingestions.
+
+### Timing with scratch and file pressure
+
+Both timings used the same 6,000-read-IOPS setup and candidate settings.
+The second enabled `--phase-scratch --file-pressure`. Neither used the
+owner probe. These are separate index builds with different revisions,
+so the comparison tests the package of changes. It cannot identify which
+individual policy affected performance.
+
+| Metric | Control `4002bd7aec` | Scratch and pressure `519c1c59bf` |
+| --- | ---: | ---: |
+| Replacement acknowledgement (s) | 3,960.87 | 4,238.66 |
+| Searchable convergence (s) | 3,977.12 | 4,243.92 |
+| Throughput through convergence (rows/s) | 981.0 | 919.3 |
+| Write p95 (ms) | 197.3 | 213.9 |
+| Scheduled replacement-window reads | 7,955 | 8,488 |
+| Active-index p95 (ms) | 179.9 | 178.2 |
+| First dense p95 after cutover (ms) | 1,301.1 | 1,535.2 |
+| Dense recall@20 | 26.1% | 24.6% |
+| Hybrid p95 (ms) | 1,029.7 | 675.0 |
+
+Both runs converged while serving, with zero skips, errors and ineligible
+results. The treatment read 127.27 GB and wrote 126.10 GB from baseline
+through cutover. Its first dense p50, p99 and maximum were 710.5, 1,993.3
+and 7,053.0 ms. The change in dense p95 was +18.0% (paired 95% interval
++3.4% to +33.0%). The recall change was −1.52 percentage points (−4.24 to
++0.96). Only 18 of 408 ordered page lists matched across builds. After
+restart, each repeat matched all 408 first-pass lists from the same build.
+Treatment repeat p95 fell to 590.8, 604.2 and 170.7 ms.
+
+The treatment missed the first-pass latency and recall targets. Throughput
+through convergence fell 6.3%, outside the 5% allowance. One pair of runs
+cannot establish variation across ingestions. Leave the combination
+experimental. Use `--io-pressure` and `--transient-admission` with the
+diagnostic run to check whether one-pass reads bypass the cache. Inspect
+pressure, bypass and reuse counts before attributing a change to admission.
+Keep `--flex-replay` separate because a smaller replay window can affect
+tree construction.
