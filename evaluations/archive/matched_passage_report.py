@@ -484,6 +484,14 @@ def summarize(root, resident=None):
             or any(k.startswith("ANTFLY_BENCH_") for k in p["measurement_settings"])
         ):
             raise ValueError("invalid uninstrumented receipt")
+        if p.get("verify_ordinal_control"):
+            from ordinal_control import control_receipt
+
+            if not p.get("candidate_timing") or engine != "antfly":
+                raise ValueError("unexpected ordinal control")
+            serving["ordinal_control"] = control_receipt(
+                p["measurement_settings"], read(folder / "ordinal-control.json")
+            )
         trials.append(
             dict(
                 **serving,

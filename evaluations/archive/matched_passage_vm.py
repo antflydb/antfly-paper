@@ -227,6 +227,9 @@ def run(args):
         raise ValueError("candidate requires a full Antfly trial with a shared index")
     settings = candidate_settings(args)
     timing = getattr(args, "candidate_timing", False)
+    control = getattr(args, "verify_ordinal_control", False)
+    if control and not timing:
+        raise ValueError("ordinal control follows a full candidate timing run")
     screen = getattr(args, "retained_memory_screen", False)
     if screen and not serving:
         raise ValueError("retained screen requires a serving memory trial")
@@ -286,6 +289,7 @@ def run(args):
                 else {}
             ),
             **({"candidate_timing": True} if timing else {}),
+            **({"verify_ordinal_control": True} if control else {}),
             **({"retained_memory_screen": True} if screen else {}),
             **({"fixed_memory_passes": fixed} if fixed else {}),
             "guest_cpus": guest["NCPU"],
@@ -527,7 +531,30 @@ def run(args):
                     stdout=log,
                     stderr=subprocess.STDOUT,
                 )
-            docker("stop", "-t", "30", container)
+            docker("stop", "-t", "90" if control else "30", container)
+            if complete and control:
+                # No further timing samples. A failed comparison leaves the
+                # stopped parent and its volume available for diagnosis.
+                try:
+                    with (folder / "ordinal-control.log").open("xb") as log:
+                        subprocess.run(
+                            [
+                                sys.executable,
+                                "-u",
+                                HERE / "ordinal_control.py",
+                                container,
+                                folder,
+                                args.corpus,
+                                args.workload,
+                            ],
+                            env=env,
+                            stdout=log,
+                            stderr=subprocess.STDOUT,
+                            check=True,
+                        )
+                except BaseException:
+                    publish(folder / "retained-container.json", {"id": container})
+                    raise
             if complete and not screen:
                 docker("rm", "-v", container)
             else:
@@ -574,6 +601,11 @@ if __name__ == "__main__":
         "--fixed-memory-passes", type=int, choices=range(1, 5), default=0
     )
     parser.add_argument("--owner-allocations", action="store_true")
+    parser.add_argument(
+        "--verify-ordinal-control",
+        action="store_true",
+        help="After timing and recovery, reopen the same disposable tree without ordinal caching and verify the 408 dense rankings",
+    )
     parser.add_argument(
         "--retained-memory-screen",
         action="store_true",

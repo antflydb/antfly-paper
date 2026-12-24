@@ -1517,3 +1517,51 @@ snapshot cache key to memtables which can contribute a mapping or
 tombstone for the index. It keeps the pinned run version and namespace
 in the key. Both switches are opt-in. The timing protocol excludes
 profiling and measures the first dense pass before repeating queries.
+
+### Scoped ordinal mappings on a fresh replacement
+
+The first uninstrumented run at `933b200150` added `--ordinal-first-fill`
+and `--ordinal-scope` to the owner slab timing arm. It used the frozen
+workload and 6,000 read IOPS. The previous setup attempt stopped before
+ingestion because a public harness module was missing.
+
+The database acknowledged 3,901,463 replacement rows in 3,434.1 seconds
+and reached full coverage 7.7 seconds later. Throughput through coverage
+was 1,133.6 rows/s, up 15.55% against the uninstrumented `4002bd7aec`
+control. Write p95 was 184.0 ms. All 408 baseline and 6,884 concurrent
+replacement-window searches completed with zero skips, errors, empty
+responses or ineligible hits. Concurrent p95 was 96.6 ms.
+
+| First scored pass | p95 (ms) | Recall@20 |
+| --- | ---: | ---: |
+| Lexical | 206.8 | 13.69% |
+| Dense | 687.7 | 23.60% |
+| Hybrid | 1,616.3 | 26.17% |
+
+Dense p50, p99 and maximum were 297.1, 2,495.7 and 6,648.2 ms. The
+comparison with the earlier control gives a paired question-bootstrap
+95% interval of −61.59% to −23.03% for the change in p95 and −5.87 to
++0.30 percentage points for recall. The point estimate missed the 26%
+recall requirement. Only 20 of 408 ordered page lists matched between
+these independently built indexes. Repeating the queries after restart
+of this build reproduced every list on all three passes, with p95 of
+393.7, 98.6 and 98.6 ms. Restart verification completed in 14.36 seconds.
+The paired intervals describe variation across questions for these two
+builds. They do not account for variation across indexing runs.
+
+From baseline through cutover the guest reported 11,245,294 reads
+(101.26 GB) and 435,465 writes (125.76 GB). Peak cgroup memory through
+cutover was 7.54 GB, including file cache. Retained size after restart
+was 24.79 GB. The log also contained five artifact repair allocation
+warnings. The run did not isolate their causes.
+
+For a separate correctness check, add `--verify-ordinal-control` to a
+window-enabled candidate timing run. It runs after the regular restart
+checks and all measurements, using the same stopped disposable volume
+and image. The second process disables snapshot ordinal ranges, windows,
+first-fill admission and scoped reuse. Each of the 408 requests uses the
+same filter and tenant policy. Check eligibility across up to 100 hits
+and require the same ordered top 20 distinct pages as the original dense
+pass. Require positive mapping work and no cache hits or window lookups.
+On failure the runner retains the stopped database. The check cannot
+isolate tree construction effects across independent loads.
