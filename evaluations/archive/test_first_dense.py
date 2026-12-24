@@ -78,6 +78,18 @@ class FirstDenseTest(unittest.TestCase):
             self.assertEqual(db.query.call_count, 1)
             self.assertEqual(db.search.call_count, 3)
 
+    def test_profile_only_includes_numeric_traversal_and_fetch_costs(self):
+        keep = dict(
+            hbc_native_leaf_lookup_ns=41,
+            hbc_node_cache_lookup_ns=12,
+            hbc_leaf_scan_bytes=6400,
+            hbc_rerank_vector_physical_bytes=512,
+        )
+        profile = dict(keep, hbc_approx_top=["private"], search_route="hidden")
+        self.assertEqual(
+            first_dense.capture({"profile": {"dense_search": profile}}), keep
+        )
+
     def test_residual_reranks_all_requests_and_omits_incomplete_stages(self):
         rows = [dict(hbc_search_ns=0, hbc_rerank_ns=0) for _ in range(20)]
         rows[0].update(
