@@ -46,6 +46,7 @@ class ProtocolTests(unittest.TestCase):
                 results = {label: dict(p95_seconds=seconds, quality=quality)}
                 (folder / "result.json").write_text(json.dumps(dict(results=results)))
             actual = paired_dense(root / "control", root / "run", queries)
+            self.assertEqual(actual["ordered_page_matches"], 408)
             self.assertEqual(actual["p95_change_pct_ci"], [-50, -50])
             self.assertEqual(actual["recall_change_pp_ci"], [25, 25])
             self.assertNotIn("private", json.dumps(actual))
@@ -57,6 +58,107 @@ class ProtocolTests(unittest.TestCase):
             (folder / f"{label}.json").write_text(json.dumps(pages, sort_keys=True))
             with self.assertRaises(ValueError):
                 paired_dense(root / "control", root / "run", queries)
+
+    def test_memory_timing_checks_first_pass_and_both_ingestion_intervals(self):
+        from matched_passage_report import memory_outcome
+
+        control = dict(
+            ready_s=100,
+            last_write_s=95,
+            b_rows=3901463,
+            serving_and_restart_passed=True,
+        )
+        dense = dict(p95_ms=794.99, recall_at_20=0.26)
+        candidate = dict(control, first_replacement_pass={"dense": dense})
+        pair = {"ordered_page_matches": 408}
+        first = memory_outcome(control, candidate, pair)
+        self.assertTrue(all(first["checks"].values()))
+        candidate.update(last_write_s=100, serving_and_restart_passed=False)
+        dense.update(p95_ms=795, recall_at_20=0.25999)
+        pair["ordered_page_matches"] -= 1
+        checks = memory_outcome(control, candidate, pair)["checks"]
+        self.assertTrue(checks.pop("control_correct"))
+        self.assertFalse(any(checks.values()))
+        candidate.update(last_write_s=95, ready_s=106)
+        self.assertFalse(
+            memory_outcome(control, candidate, pair)["checks"][
+                "ingestion_within_budget"
+            ]
+        )
+        candidate.update(last_write_s=107)
+        with self.assertRaisesRegex(ValueError, "convergence"):
+            memory_outcome(control, candidate, pair)
+
+    def test_memory_timing_rejects_mixed_treatment(self):
+        from unittest.mock import patch
+
+        from matched_passage_report import matched_memory_timing
+        from matched_passage_vm import dense_candidate_settings
+
+        opts = {
+            k: v
+            for k, v in dense_candidate_settings().items()
+            if not k.startswith("ANTFLY_BENCH_")
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old, new = root / "old", root / "new"
+            old.mkdir()
+            new.mkdir()
+            policy = "ANTFLY_EXPERIMENT_PHASE_SCRATCH"
+            cfg = dict(
+                candidate_timing=True,
+                order=["antfly"],
+                pilot=False,
+                antfly_b_layout="shared",
+                read_iops=6000,
+                device="test",
+                prepared_sha256="p",
+                guest_cpus=4,
+                guest_memory_bytes=8 * 2**30,
+                guest_kernel="test",
+                corpus_manifest_sha256="c",
+                queries_sha256="q",
+                probe=284,
+                qps=2,
+                max_inflight=8,
+                measurement_settings=opts,
+            )
+            (old / "protocol.json").write_text(json.dumps(cfg))
+
+            def compare(**changes):
+                (new / "protocol.json").write_text(json.dumps(dict(cfg, **changes)))
+                return matched_memory_timing(old, new, root / "queries")
+
+            with self.assertRaisesRegex(ValueError, "treatment"):
+                compare(measurement_settings=opts | {policy: 1, "OTHER": 1})
+            with self.assertRaisesRegex(ValueError, "workloads"):
+                compare(read_iops=300)
+            with self.assertRaisesRegex(ValueError, "uninstrumented"):
+                compare(candidate_timing=False)
+            row = dict(
+                ready_s=100,
+                last_write_s=95,
+                b_rows=3901463,
+                serving_and_restart_passed=True,
+                first_replacement_pass={"dense": dict(p95_ms=750, recall_at_20=0.262)},
+            )
+            with (
+                patch(
+                    "matched_passage_report.summarize", return_value=dict(trials=[row])
+                ),
+                patch(
+                    "matched_passage_report.paired_dense",
+                    return_value={"ordered_page_matches": 408},
+                ),
+            ):
+                self.assertTrue(
+                    all(
+                        compare(measurement_settings=opts | {policy: 1})[
+                            "checks"
+                        ].values()
+                    )
+                )
 
     def test_dense_repeats_recheck_order_and_never_export_pages(self):
         from matched_passage_report import dense_repeats

@@ -1206,3 +1206,21 @@ benefit of that domain. Check actual trim bytes for the file-pressure
 experiment. Compare the first dense pass, throughput through readiness,
 ordered results, recall, isolation and recovery before consulting warm
 repeat measurements.
+
+For the matched uninstrumented treatment use the same VM and corpus on
+both runs. Use `--antfly-dense-candidate --candidate-timing` for the
+control and add the selected lifetime switches for the treatment.
+Keep the receipts, frozen queries and ordered results on the private host.
+
+```sh
+python3 matched_passage_report.py "$TREATMENT" \
+    --compare-memory-timing "$CONTROL" --queries "$CORPUS/queries.json"
+```
+
+The paired comparison checks ordered pages across independent builds,
+in addition to the repeat checks on each build. A discrepancy warrants
+examining index construction and repeatability before attributing it to
+memory policy. Report both acknowledgement and searchable throughput.
+The first dense p95 is measured after the lexical pass, before any warm
+repeats or restart. The paired intervals resample questions within this
+schedule. They do not estimate variation across independent ingestions.

@@ -199,10 +199,10 @@ def paired_dense(control, candidate, query_file):
             sum(scores) / len(scores), q["recall"]
         ):
             raise ValueError("inconsistent dense recall")
-        return times, scores
+        return times, scores, order
 
-    old_t, old_q = series(control)
-    new_t, new_q = series(candidate)
+    old_t, old_q, old_pages = series(control)
+    new_t, new_q, new_pages = series(candidate)
     rng = random.Random(20261222)
     clusters = list(groups.values())
     recall, latency = [], []
@@ -218,10 +218,97 @@ def paired_dense(control, candidate, query_file):
             )
         )
     return dict(
+        ordered_page_matches=sum(old_pages[q] == new_pages[q] for q in ids),
         recall_change_pp=100 * (sum(new_q) - sum(old_q)) / len(ids),
         recall_change_pp_ci=[percentile(recall, p) for p in (0.025, 0.975)],
         p95_change_pct=100 * (percentile(new_t, 0.95) / percentile(old_t, 0.95) - 1),
         p95_change_pct_ci=[percentile(latency, p) for p in (0.025, 0.975)],
+    )
+
+
+def matched_memory_timing(control, candidate, query_file):
+    """Keep release measurements separate from allocator and warmup probes."""
+    from matched_passage_vm import SCRATCH_SWITCHES, dense_candidate_settings
+
+    def load(root):
+        p = json.loads((root / "protocol.json").read_text())
+        if (
+            not p.get("candidate_timing")
+            or p.get("retained_memory_screen")
+            or p["pilot"]
+            or p["order"] != ["antfly"]
+        ):
+            raise ValueError("require two uninstrumented full Antfly runs")
+        return p
+
+    before, after = load(control), load(candidate)
+    for key in (
+        "antfly_b_layout",
+        "read_iops",
+        "device",
+        "prepared_sha256",
+        "guest_cpus",
+        "guest_memory_bytes",
+        "guest_kernel",
+        "corpus_manifest_sha256",
+        "queries_sha256",
+        "probe",
+        "qps",
+        "max_inflight",
+    ):
+        if before[key] != after[key]:
+            raise ValueError("unmatched workloads or hardware")
+    base = {
+        k: v
+        for k, v in dense_candidate_settings().items()
+        if not k.startswith("ANTFLY_BENCH_")
+    }
+    switches = {"ANTFLY_EXPERIMENT_" + k.upper() for k in SCRATCH_SWITCHES}
+    flags = after["measurement_settings"]
+    changed = set(flags) - base.keys()
+    if (
+        before["measurement_settings"] != base
+        or not changed
+        or not changed <= switches
+        or flags != base | dict.fromkeys(changed, 1)
+    ):
+        raise ValueError("unexpected timing treatment")
+
+    old, new = [summarize(directory)["trials"][0] for directory in (control, candidate)]
+    pair = paired_dense(control, candidate, query_file)
+    return dict(
+        controls=sorted(changed),
+        paired_first_dense=pair,
+        **memory_outcome(old, new, pair),
+    )
+
+
+def memory_outcome(old, new, pair):
+    """One matched pair can screen performance, without establishing stability."""
+
+    def rate(row, key):
+        seconds = row[key]
+        if not 0 < seconds <= row["ready_s"] < math.inf:
+            raise ValueError("invalid convergence interval")
+        return row["b_rows"] / seconds
+
+    def change(key):
+        return 100 * (rate(new, key) / rate(old, key) - 1)
+
+    ack = change("last_write_s")
+    ready = change("ready_s")
+    dense = new["first_replacement_pass"]["dense"]
+    return dict(
+        acknowledged_rows_per_s_change_pct=ack,
+        searchable_rows_per_s_change_pct=ready,
+        checks=dict(
+            control_correct=old["serving_and_restart_passed"],
+            candidate_correct=new["serving_and_restart_passed"],
+            dense_p95_below_795_ms=dense["p95_ms"] < 795,
+            dense_recall_at_least_26_pct=dense["recall_at_20"] >= 0.26,
+            ordered_dense_pages_identical=pair["ordered_page_matches"] == 408,
+            ingestion_within_budget=min(ack, ready) > -5,
+        ),
     )
 
 
@@ -439,7 +526,9 @@ def summarize(root, resident=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--compare-dense", type=Path, metavar="CONTROL")
+    compare = parser.add_mutually_exclusive_group()
+    compare.add_argument("--compare-dense", type=Path, metavar="CONTROL")
+    compare.add_argument("--compare-memory-timing", type=Path, metavar="CONTROL")
     parser.add_argument(
         "--queries", type=Path, help="Frozen queries for paired comparison"
     )
@@ -449,9 +538,13 @@ if __name__ == "__main__":
         help="private 20-second cgroup samples from the same Antfly run",
     )
     args = parser.parse_args()
-    if bool(args.compare_dense) != bool(args.queries):
-        parser.error("--compare-dense and --queries must be supplied together")
+    if bool(args.compare_dense or args.compare_memory_timing) != bool(args.queries):
+        parser.error("supply --queries with either comparison")
     report = summarize(args.directory, args.resident)
+    if args.compare_memory_timing:
+        report["memory_timing"] = matched_memory_timing(
+            args.compare_memory_timing, args.directory, args.queries
+        )
     if args.compare_dense:
         summarize(args.compare_dense)
         report["paired_first_dense"] = paired_dense(
