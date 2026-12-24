@@ -1274,3 +1274,20 @@ address. An independent counter sample can also disagree with the sum,
 in which case the report leaves the fraction null. Neither category
 establishes a leak. Verify that every exported buffer leaves the tracking
 allocator's ownership when control crosses the storage ABI.
+
+### Diagnose the first dense pass
+
+Add `--first-dense-profile` to a matched `--serving-memory` diagnostic.
+The driver requests profiles on the 408 scheduled replacement dense
+queries after the lexical pass. It makes no extra requests, keeps the
+original eligibility and ranking checks, and saves selected numeric
+counters locally. It discards debug hits. Keep the per-request file
+and inputs on the private host.
+
+The aggregate report groups the first and last 102 requests separately
+and shows the same 21 requests at or above the nearest-rank p95 position
+by wall time. Each stage reports its own sample count. Missing counters
+are unknown. Parent and child timings overlap, so do not add them.
+Compare ordinal cache coverage, posting scoring, exact reads and
+projection time within the slow group. Profiling changes the request and
+response cost. Use a separate `--candidate-timing` run for release gates.

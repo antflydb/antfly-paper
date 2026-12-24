@@ -1,0 +1,108 @@
+"""Summarize the original dense pass without replaying queries or copying debug hits."""
+
+import json
+import math
+
+STAGES = (
+    "total",
+    "db_access_wait",
+    "constraint",
+    "constraint_docs",
+    "constraint_ordinals",
+    "constraint_keys",
+    "hbc_search",
+    "hbc_admission_wait",
+    "hbc_scan_bandwidth_queue",
+    "hbc_leaf_score",
+    "hbc_rerank",
+    "hbc_rerank_metadata_lookup",
+    "hbc_rerank_artifact_read",
+    "doc_key_resolve",
+    "doc_ordinal_lookup",
+    "load_projected_document",
+    "postprocess",
+)
+COUNTS = (
+    "ordinal_lookups",
+    "ordinal_cache_hits",
+    "ordinal_window_lookups",
+    "ordinal_partial_hits",
+    "hbc_leaves_explored",
+    "hbc_approx_vectors_scored",
+    "hbc_rerank_candidate_count",
+    "hbc_rerank_artifact_vectors_loaded",
+    "hbc_rerank_read_mapped_bytes",
+)
+FIELDS = tuple(k + "_ns" for k in STAGES) + COUNTS
+
+
+def capture(response):
+    """Allowlist numeric values only. Absent counters are not zero."""
+    profile = response.get("profile", {}).get("dense_search") or {}
+    result = {k: profile[k] for k in FIELDS if k in profile and profile[k] is not None}
+    if any(type(n) is not int or n < 0 for n in result.values()):
+        raise ValueError("invalid first-pass counter")
+    if result.get("ordinal_cache_hits", 0) > result.get("ordinal_lookups", 0):
+        raise ValueError("ordinal hits exceed lookups")
+    return result
+
+
+def cohort(rows):
+    def distribution(values):
+        ordered = sorted(values)
+        return dict(
+            n=len(values),
+            p50=ordered[math.ceil(len(values) * 0.5) - 1],
+            p95=ordered[math.ceil(len(values) * 0.95) - 1],
+            mean=sum(values) / len(values),
+        )
+
+    report = {"requests": len(rows)}
+    for key in FIELDS:
+        durations = key.endswith("_ns")
+        values = [
+            row[key] / 1e6 if durations else row[key] for row in rows if key in row
+        ]
+        if values:
+            report[key[:-3] + "_ms" if durations else key] = distribution(values)
+    if "ordinal_lookups" in report and "ordinal_cache_hits" in report:
+        both = [r for r in rows if "ordinal_lookups" in r and "ordinal_cache_hits" in r]
+        n = sum(r["ordinal_lookups"] for r in both)
+        if n:
+            report["mapping_hit_fraction"] = (
+                sum(r["ordinal_cache_hits"] for r in both) / n
+            )
+            report["mapping_samples"] = len(both)
+    return report
+
+
+def summarize(rankings):
+    rows = json.loads((rankings / "first-dense-profile.json").read_text())
+    times = json.loads(
+        (rankings / "b-after-schema-change-dense-seconds.json").read_text()
+    )
+    if (
+        not isinstance(rows, list)
+        or len(rows) != 408
+        or not isinstance(times, list)
+        or len(times) != len(rows)
+    ):
+        raise ValueError("expected all 408 first-pass measurements")
+    if any(
+        type(t) not in (int, float) or not math.isfinite(t) or t <= 0 for t in times
+    ):
+        raise ValueError("invalid dense timings")
+    if any(
+        not isinstance(r, dict) or r != capture({"profile": {"dense_search": r}})
+        for r in rows
+    ):
+        raise ValueError("unknown or invalid first-pass fields")
+    ordered = sorted(range(len(rows)), key=times.__getitem__)
+    tail = ordered[math.ceil(len(rows) * 0.95) - 1 :]
+    return dict(
+        profiled_requests=sum(bool(r) for r in rows),
+        all_requests=cohort(rows),
+        slowest=cohort([rows[i] for i in tail]),
+        first_quarter=cohort(rows[:102]),
+        last_quarter=cohort(rows[-102:]),
+    )

@@ -38,12 +38,21 @@ def observations(
     channel_times=None,
     require_hits=False,
     pg_timings=None,
+    dense_samples=None,
 ):
     channels = ("lexical", "dense") if mode == "hybrid" else (mode,)
     pages, ranks = {}, []
     for channel in channels:
         started = time.monotonic()
-        if pg_timings is None:
+        if dense_samples is not None:
+            from first_dense import capture
+
+            if mode != "dense" or gen != "b" or pg_timings is not None:
+                raise ValueError("profile requires the replacement dense pass")
+            response = engine.query(query, query[gen], channel, depth, profile=True)
+            hits = [(h["_id"], h["_source"]["page"]) for h in response["hits"]["hits"]]
+            dense_samples.append(capture(response))
+        elif pg_timings is None:
             hits = engine.search(query, query[gen], channel, depth)
         else:
             pg_timings[channel] = {}
@@ -298,6 +307,17 @@ def replay(
     by_mode = {}
     for mode in modes:
         rankings, times = {}, []
+        dense_samples = (
+            []
+            if (
+                getattr(args, "first_dense_profile", False)
+                and mode == "dense"
+                and gen == "b"
+                and phase == "after-schema-change"
+                and not suffix
+            )
+            else None
+        )
         for q in selected:
             start = time.monotonic()
             rankings[q["id"]] = observations(
@@ -308,8 +328,11 @@ def replay(
                 args.depth,
                 args.k,
                 set(gold[q["id"]]["eligible"]) if phase != "original" else None,
+                dense_samples=dense_samples,
             )
             times.append(time.monotonic() - start)
+        if dense_samples is not None:
+            publish(args.out / "first-dense-profile.json", dense_samples)
         label = f"{gen}-{phase}-{mode}{suffix}"
         if getattr(args, "retrieval_only", False) or (
             (
@@ -430,6 +453,11 @@ def main():
     p.add_argument("--lifecycle", action="store_true")
     p.add_argument("--lifecycle-container")
     p.add_argument("--profile-latency", action="store_true")
+    p.add_argument(
+        "--first-dense-profile",
+        action="store_true",
+        help="Profile the scored first dense pass in a memory diagnostic only",
+    )
     p.add_argument("--serving-memory", action="store_true")
     p.add_argument("--repeat-default", action="store_true")
     p.add_argument("--fixed-memory-passes", type=int, choices=range(1, 5), default=0)
@@ -443,6 +471,8 @@ def main():
     p.add_argument("--pdf-refs", type=Path)
     p.add_argument("--replay-catalog", type=Path)
     args = p.parse_args()
+    if args.first_dense_profile and not args.serving_memory:
+        p.error("first-pass profiles require serving memory diagnostics")
     if args.fixed_memory_passes and not args.serving_memory:
         p.error("fixed passes require serving memory")
     if args.lifecycle and (

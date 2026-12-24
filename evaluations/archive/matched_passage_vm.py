@@ -93,6 +93,10 @@ SCRATCH_SWITCHES = (
 
 
 def memory_settings(args):
+    if getattr(args, "first_dense_profile", False) and not getattr(
+        args, "serving_memory", False
+    ):
+        raise ValueError("first-pass profiles require serving memory diagnostics")
     extra = {
         "ANTFLY_EXPERIMENT_" + k.upper(): 1
         for k in SCRATCH_SWITCHES
@@ -273,6 +277,11 @@ def run(args):
             "images": images,
             **({"measurement_settings": settings} if candidate else {}),
             **({"serving_memory": True} if serving else {}),
+            **(
+                {"first_dense_profile": True}
+                if getattr(args, "first_dense_profile", False)
+                else {}
+            ),
             **({"candidate_timing": True} if timing else {}),
             **({"retained_memory_screen": True} if screen else {}),
             **({"fixed_memory_passes": fixed} if fixed else {}),
@@ -444,6 +453,8 @@ def run(args):
                 client += ["--access", "api_key"]
                 if serving:
                     client.append("--serving-memory")
+                    if getattr(args, "first_dense_profile", False):
+                        client.append("--first-dense-profile")
                 if timing:
                     client.append("--repeat-default")
                 if fixed:
@@ -574,6 +585,11 @@ if __name__ == "__main__":
     for flag in SCRATCH_SWITCHES:
         parser.add_argument("--" + flag.replace("_", "-"), action="store_true")
     parser.add_argument("--ordinal-map-mib", type=int)
+    parser.add_argument(
+        "--first-dense-profile",
+        action="store_true",
+        help="Profile the scored first dense pass in a memory diagnostic only",
+    )
     parser.add_argument(
         "--serving-memory",
         action="store_true",

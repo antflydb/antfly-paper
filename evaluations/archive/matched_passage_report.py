@@ -234,6 +234,7 @@ def matched_memory_timing(control, candidate, query_file):
         p = json.loads((root / "protocol.json").read_text())
         if (
             not p.get("candidate_timing")
+            or p.get("first_dense_profile")
             or p.get("retained_memory_screen")
             or p["pilot"]
             or p["order"] != ["antfly"]
@@ -451,6 +452,10 @@ def summarize(root, resident=None):
             if engine != "antfly" or p["pilot"] or not repeats:
                 raise ValueError("expected complete matched memory trial")
             serving["serving_memory_bytes"] = report(rankings)
+            if p.get("first_dense_profile"):
+                from first_dense import summarize as summarize_first_dense
+
+                serving["first_dense_diagnostic"] = summarize_first_dense(rankings)
             if p.get("fixed_memory_passes"):
                 from serving_memory import fixed_report, fixed_work
 
