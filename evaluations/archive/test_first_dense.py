@@ -78,6 +78,25 @@ class FirstDenseTest(unittest.TestCase):
             self.assertEqual(db.query.call_count, 1)
             self.assertEqual(db.search.call_count, 3)
 
+    def test_residual_reranks_all_requests_and_omits_incomplete_stages(self):
+        rows = [dict(hbc_search_ns=0, hbc_rerank_ns=0) for _ in range(20)]
+        rows[0].update(
+            hbc_search_ns=800000000, hbc_rerank_ns=100000000, constraint_ns=1
+        )
+        rows[1].update(hbc_search_ns=1200000000)
+        report = first_dense.residual_latency(rows, [1.0, 1.1, 0.795, 0.7] + [0.1] * 16)
+        self.assertEqual(report["observed"], {"p95_ms": 1000, "at_or_above_target": 3})
+        self.assertEqual(
+            report["without_stage"]["hbc_search"],
+            {
+                "p95_ms": 700,
+                "at_or_above_target": 1,
+                "exceeding_wall_count": 1,
+            },
+        )
+        self.assertEqual(report["without_stage"]["hbc_rerank"]["p95_ms"], 900)
+        self.assertNotIn("constraint", report["without_stage"])
+
     def test_tail_uses_same_requests(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

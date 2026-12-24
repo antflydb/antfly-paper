@@ -76,6 +76,34 @@ def cohort(rows):
     return report
 
 
+def residual_latency(rows, times, target_ms=795):
+    """Optimistic arithmetic only. Keep each request's other elapsed time fixed.
+
+    A stage can include nested work or overlap other stages. Subtract exactly
+    one stage at a time, never add savings. Omit incomplete counters rather
+    than comparing different subsets of the scheduled requests.
+    """
+    wall_ns = [round(t * 1e9) for t in times]
+
+    def stats(sample):
+        return {
+            "p95_ms": sorted(sample)[math.ceil(len(sample) * 0.95) - 1] / 1e6,
+            "at_or_above_target": sum(n >= target_ms * 1000000 for n in sample),
+        }
+
+    model = {}
+    for name in STAGES:
+        key = name + "_ns"
+        if not all(key in row for row in rows):
+            continue
+        residual = [wall - row[key] for wall, row in zip(wall_ns, rows, strict=True)]
+        model[name] = dict(
+            stats([max(0, n) for n in residual]),
+            exceeding_wall_count=sum(n < 0 for n in residual),
+        )
+    return dict(target_ms=target_ms, observed=stats(wall_ns), without_stage=model)
+
+
 def summarize(rankings):
     rows = json.loads((rankings / "first-dense-profile.json").read_text())
     times = json.loads(
@@ -101,6 +129,7 @@ def summarize(rankings):
     tail = ordered[math.ceil(len(rows) * 0.95) - 1 :]
     return dict(
         profiled_requests=sum(bool(r) for r in rows),
+        residual_latency=residual_latency(rows, times),
         all_requests=cohort(rows),
         slowest=cohort([rows[i] for i in tail]),
         first_quarter=cohort(rows[:102]),
