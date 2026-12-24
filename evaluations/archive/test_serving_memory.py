@@ -98,6 +98,45 @@ antfly_cache_admission_level 2
             ),
         )
 
+    def test_requested_changes_preserve_skew_and_do_not_cross_restart(self):
+        def point(n):
+            return {
+                **{
+                    f"probe_{size}.{origin}": 0
+                    for origin in memory.ORIGINS
+                    for size in ("medium", "large")
+                },
+                "probe_medium.query": n,
+                "probe_large.query": 10,
+                "probe_medium": n + 2,
+                "probe_large": 12,
+                "probe_unclassified": 4,
+                "probe_live": 16 + n,
+                "probe_small": 2,
+                "RssAnon": 9000,
+                "charged": 2000,
+            }
+
+        points = {name: point(n) for n, name in enumerate(memory.PHASES)}
+        points["cutover"]["probe_medium.query"] += 5
+        points["cutover"]["probe_live"] -= 3
+        fixed = {"fixed-1": point(9)}
+        changes = memory.allocation_changes(
+            {"serving_memory_bytes": points, "fixed_memory_bytes": fixed}
+        )
+        self.assertNotIn("recovered", changes)
+        self.assertEqual("recovered", changes["repeat-1"]["since"])
+        self.assertEqual("hybrid", changes["fixed-1"]["since"])
+        self.assertEqual("fixed-1", changes["before_restart"]["since"])
+        self.assertEqual(-2, changes["cutover"]["live_bytes"])
+        self.assertEqual(6, changes["cutover"]["medium_and_large_bytes"]["query"])
+        self.assertEqual(-5, changes["cutover"]["scope_sampling_gap_bytes"])
+        self.assertEqual(-3, changes["cutover"]["size_sampling_gap_bytes"])
+        del points["dense"]["probe_large.query"]
+        old = memory.allocation_changes({"serving_memory_bytes": points})
+        self.assertNotIn("dense", old)
+        self.assertNotIn("hybrid", old)
+
     def test_scratch_settings(self):
         args = SimpleNamespace(
             serving_memory=True,

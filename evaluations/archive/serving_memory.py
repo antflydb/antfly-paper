@@ -1,6 +1,7 @@
 """Optional matched Antfly diagnostics. Keep all samples on the trial host."""
 
 import http.client
+import itertools
 import json
 import re
 import subprocess
@@ -465,6 +466,64 @@ def report(rankings):
     return result
 
 
+def allocation_changes(serving):
+    """Net requested bytes by allocating scope within one process lifetime."""
+    # Counters come from individual atomic loads. Report their signed
+    # difference from the independently sampled totals, without assigning
+    # sampling skew or an overflowing address table to a specific scope.
+    sizes = ("medium", "large")
+    keys = tuple(f"probe_{size}.{origin}" for origin in ORIGINS for size in sizes)
+    required = (
+        *keys,
+        "probe_medium",
+        "probe_large",
+        "probe_unclassified",
+        "probe_small",
+        "probe_live",
+    )
+    changes = {}
+    series = serving.get("serving_memory_bytes", {})
+    fixed = serving.get("fixed_memory_bytes", {})
+    for order in (
+        (
+            "before_replacement",
+            "cutover",
+            "lexical",
+            "dense",
+            "hybrid",
+            *fixed,
+            "before_restart",
+        ),
+        ("recovered", "repeat-1", "repeat-2", "repeat-3"),
+    ):
+        for start, end in itertools.pairwise(order):
+            a, b = (series.get(label, fixed.get(label, {})) for label in (start, end))
+            if any(
+                not set(required) <= row.keys() or not row["probe_live"]
+                for row in (a, b)
+            ):
+                continue
+            delta = {k: b[k] - a[k] for k in required}
+            total = delta["probe_medium"] + delta["probe_large"]
+            changes[end] = dict(
+                since=start,
+                live_bytes=delta["probe_live"],
+                small_bytes=delta["probe_small"],
+                medium_and_large_bytes={
+                    origin: sum(delta[f"probe_{size}.{origin}"] for size in sizes)
+                    for origin in ORIGINS
+                },
+                unclassified_bytes=delta["probe_unclassified"],
+                scope_sampling_gap_bytes=total
+                - sum(delta[k] for k in keys)
+                - delta["probe_unclassified"],
+                size_sampling_gap_bytes=delta["probe_live"]
+                - delta["probe_small"]
+                - total,
+            )
+    return changes
+
+
 def separate_activity(serving, settings):
     # Split before consumers scale all byte gauges to MiB. Counters can reset
     # at restart. Only a positive sample is evidence of admission.
@@ -479,6 +538,8 @@ def separate_activity(serving, settings):
         if activity:
             serving[prefix + "_memory_activity"] = activity
             measurements.update(activity)
+    if changes := allocation_changes(serving):
+        serving["requested_allocation_changes"] = changes
     observations = {}
     for domain in DOMAINS:
         if not (
