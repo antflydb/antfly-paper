@@ -50,8 +50,14 @@ class ServingMemoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "out of range"):
             matched_passage_vm.memory_settings(flags)
 
+    @patch(
+        "lifecycle.counters",
+        return_value={"read_ops": 2, "read_bytes": 12, "peak_bytes": 32},
+    )
     @patch("serving_memory.sample")
-    def test_fixed_passes_reuse_tenant_constraints_and_check_both_orders(self, sample):
+    def test_fixed_passes_reuse_tenant_constraints_and_check_both_orders(
+        self, sample, io
+    ):
         args = SimpleNamespace(
             out=self.root,
             fixed_memory_passes=2,
@@ -69,6 +75,9 @@ class ServingMemoryTests(unittest.TestCase):
         observe = Mock(side_effect=lambda db, q, gen, mode, depth, k, eligible: [mode])
         memory.repeat_fixed(args, queries, gold, None, observe)
         self.assertEqual(observe.call_count, 4)
+        self.assertEqual(io.call_count, 8)
+        with self.assertRaisesRegex(ValueError, "incomplete fixed query"):
+            memory.fixed_work(self.root, 2)
         for call in observe.call_args_list:
             self.assertEqual(call.args[-1], {"eligible"})
         report = memory.fixed_report(self.root, 2)

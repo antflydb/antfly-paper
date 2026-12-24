@@ -315,6 +315,7 @@ def replay(
             (
                 getattr(args, "postcutover_effort", False)
                 or getattr(args, "serving_memory", False)
+                or getattr(args, "repeat_default", False)
             )
             and gen == "b"
             and phase == "after-schema-change"
@@ -430,6 +431,7 @@ def main():
     p.add_argument("--lifecycle-container")
     p.add_argument("--profile-latency", action="store_true")
     p.add_argument("--serving-memory", action="store_true")
+    p.add_argument("--repeat-default", action="store_true")
     p.add_argument("--fixed-memory-passes", type=int, choices=range(1, 5), default=0)
     p.add_argument(
         "--postcutover-effort",
@@ -454,7 +456,10 @@ def main():
     if args.profile_latency and (args.engine != "antfly" or args.original_only):
         p.error("latency profiles require an Antfly migration")
     if (
-        args.postcutover_effort or args.antfly_tenant_tables or args.serving_memory
+        args.postcutover_effort
+        or args.antfly_tenant_tables
+        or args.serving_memory
+        or args.repeat_default
     ) and (
         args.engine != "antfly"
         or not args.restart_container
@@ -1079,6 +1084,7 @@ def run(args, resources, parser):
     if (
         getattr(args, "postcutover_effort", False)
         or getattr(args, "serving_memory", False)
+        or getattr(args, "repeat_default", False)
     ) and not invalid_read:
         from postcutover_effort import run_diagnostic
 

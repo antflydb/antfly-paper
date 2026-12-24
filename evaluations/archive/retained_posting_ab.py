@@ -478,6 +478,7 @@ def compare(
     window_ab=False,
     check_effort=False,
     identity_arms=None,
+    memory_screen=False,
     expected_rows=3901463,
 ):
     if expected_rows != 3901463 and not (
@@ -485,6 +486,19 @@ def compare(
     ):
         raise ValueError("prefix only supported by the pressure diagnostic")
     controls = None
+    if memory_screen:
+        from retained_memory_screen import screen_arms
+
+        if (
+            identity_arms is not None
+            or ordinal_ab
+            or window_ab
+            or check_effort
+            or pressure is not None
+            or limit != 96
+        ):
+            raise ValueError("independent memory screen required")
+        screen = screen_arms()
     if identity_arms is not None:
         if check_effort or window_ab or ordinal_ab:
             raise ValueError("independent identity experiment required")
@@ -539,11 +553,31 @@ def compare(
     )
     if controls is not None:
         arms = [(True, False, True)] * len(controls)
+    if memory_screen:
+        arms = [(True, False, None)] * len(screen)
     for ix, (refill, sample, ordinal) in enumerate(arms):
         if docker("ps", "-q"):
             raise ValueError("guest busy")
         preparation = prepare(volume)
         windows = WINDOW_ARMS[ix] if window_ab else None
+        if memory_screen:
+            name, settings = screen[ix]
+            options = [
+                item
+                for key, value in settings.items()
+                for item in ("-e", f"{key}={value}")
+            ]
+        else:
+            options = [
+                *(
+                    identity_flags(controls[ix])
+                    if controls
+                    else ["-e", "ANTFLY_EXPERIMENT_HOT_POSTING_MIB=256"]
+                ),
+                "-e",
+                "ANTFLY_EXPERIMENT_DENSE_REPLAY_SUBTREES=1",
+                *([] if controls else flags(refill, sample, ordinal, windows)),
+            ]
         args = [
             "run",
             "-d",
@@ -559,14 +593,7 @@ def compare(
             "127.0.0.1::4200",
             "--mount",
             "type=volume,src=" + volume + ",dst=/antflydb",
-            *(
-                identity_flags(controls[ix])
-                if controls
-                else ["-e", "ANTFLY_EXPERIMENT_HOT_POSTING_MIB=256"]
-            ),
-            "-e",
-            "ANTFLY_EXPERIMENT_DENSE_REPLAY_SUBTREES=1",
-            *([] if controls else flags(refill, sample, ordinal, windows)),
+            *options,
             image,
             "standalone",
             "--host",
@@ -591,9 +618,18 @@ def compare(
             cap = docker("exec", cid, "cat", "/sys/fs/cgroup/io.max")
             if not any(f"riops={rate}" in line.split() for line in cap.splitlines()):
                 raise ValueError("unverified read cap")
+            if memory_screen:
+                from matched_passage_vm import verify_candidate
+
+                verify_candidate(cid, image, settings)
             db = open_subject(cid, readers, queries, expected_rows)
             first = db.search(queries[-1], queries[-1]["b"], "dense", 100)
             check_response(queries[-1], first, gold, expected)
+            if (
+                memory_screen
+                and reference.setdefault(queries[-1]["id"], first) != first
+            ):
+                raise ValueError("startup ordered candidate mismatch")
             result = dict(
                 arm=ix, refill=refill, sample=sample, startup=time.monotonic() - t
             )
@@ -601,6 +637,10 @@ def compare(
                 result["ordinal"] = ordinal
                 if window_ab:
                     result["windows"] = windows
+            if memory_screen:
+                result = dict(
+                    arm=ix, config=name, settings=settings, startup=result["startup"]
+                )
             if controls:
                 result["config"] = identity_arms[ix]
                 result["settings"] = controls[ix]
@@ -628,10 +668,14 @@ def compare(
                     expected,
                     reference,
                     samples=out / f"{ix}-{phase}-ms.json"
-                    if ordinal_ab or controls
+                    if ordinal_ab or controls or memory_screen
                     else None,
                 )
                 publish(out / (str(ix) + ".json"), result)
+            if memory_screen:
+                from retained_memory_screen import read_memory
+
+                result["memory"] = read_memory(cid, settings)
             if controls and pressure is not None:
                 result["after_pressure_stats"] = stats(port)
             if ordinal_ab or controls:

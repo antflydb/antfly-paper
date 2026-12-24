@@ -1099,3 +1099,42 @@ adds bookkeeping. Historical addresses can be reused by other allocators,
 and its sparse page coverage cannot establish a leak. Compare changes at
 matching phase boundaries. Process memory, manager charges, idle HBC
 workspaces, hot posting reservations and the two map capacities overlap.
+
+### Separate attribution and timing runs
+
+The linked allocation probe adds work on allocation and free. Use a fresh
+database for each invocation. In the diagnostic run, perform two additional
+dense and hybrid passes before restart. Compare ordered page lists and check
+eligibility on every request. Capture process and cgroup residency, owner
+counters, pass latency and physical reads. The extra requests change the
+cache state before restart.
+
+```sh
+python3 matched_passage_vm.py --engine antfly --antfly-image "$IMAGE_ID" \
+  --antfly-dense-candidate --corpus "$CORPUS" --workload "$WORKLOAD" \
+  --out "$ATTRIBUTION" --read-iops 6000 --memory-timeline --serving-memory \
+  --owner-allocations --fixed-memory-passes 2 --retained-memory-screen
+python3 matched_passage_vm.py --engine antfly --antfly-image "$IMAGE_ID" \
+  --antfly-dense-candidate --corpus "$CORPUS" --workload "$WORKLOAD" \
+  --out "$TIMING" --read-iops 6000 --candidate-timing
+```
+
+The optional reader screen keeps the stopped trial. On a separate writable
+copy it compares the candidate with mapping limits of 32, 64, 128 and zero
+MiB, then RSS trimming, then the original candidate again. Each process gets
+the same readiness query and two serial passes over 96 evenly spaced variants.
+The copy is reused in order. Request cache eviction for regular files on that
+copy before each process. The kernel can retain pages. Check exact ordered
+candidates against the first run and the top 20 pages against the original
+trial. These recovered reads cannot establish a post-ingestion benefit.
+Check bypasses and bytes reclaimed before interpreting a change. An inactive
+policy gives no evidence of improvement. The screen requires the local
+`python:3.12-alpine` helper image and space for the copy plus 12 GiB free
+on both host and guest. Keep credentials and raw results on the trial host.
+
+Candidate timing keeps the expanded ordinal windows and posting allocation
+settings. It removes the benchmark profiling switches, owner probe, extra
+pre-restart passes and health polling. It still checks recovery and three
+default-effort repeats. Optional `--ordinal-map-mib` and `--rss-trim` overrides
+are recorded with the applied settings. Keep 300-IOPS stress receipts separate
+from the 6,000-IOPS paper comparison. Paired comparisons require the same cap.

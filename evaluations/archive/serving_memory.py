@@ -228,6 +228,8 @@ def fixed_phases(count):
 
 def repeat_fixed(args, queries, gold, engine, observe):
     """Outside timed passes, before restarting. Never retain extra result lists."""
+    from lifecycle import counters, difference, distribution
+
     selected = [q for q in queries if q["phase"] == "after-schema-change"]
     ids = {q["id"] for q in selected}
     if not selected or len(ids) != len(selected):
@@ -240,8 +242,12 @@ def repeat_fixed(args, queries, gold, engine, observe):
             raise ValueError("missing fixed reference rankings")
     with (args.out / "fixed-memory.jsonl").open("x") as output:
         for phase, mode in fixed_phases(args.fixed_memory_passes):
+            work = {}
             if mode:
+                times = []
+                before = counters(args.restart_container)
                 for q in selected:
+                    start = time.monotonic()
                     pages = observe(
                         engine,
                         q,
@@ -251,10 +257,20 @@ def repeat_fixed(args, queries, gold, engine, observe):
                         args.k,
                         set(gold[q["id"]]["eligible"]),
                     )
+                    times.append(time.monotonic() - start)
                     if pages != references[mode][q["id"]]:
                         raise ValueError("fixed memory replay changed ordered results")
+                io = difference(before, counters(args.restart_container))
+                work = dict(
+                    queries=len(times),
+                    latency_ms=distribution(times),
+                    read_ops=io["read_ops"],
+                    read_bytes=io["read_bytes"],
+                )
             point = sample_boundary(args)
-            print(json.dumps(dict(phase=phase, **point)), file=output, flush=True)
+            print(
+                json.dumps(dict(phase=phase, **point, **work)), file=output, flush=True
+            )
 
 
 def fixed_report(rankings, count, probe=False):
@@ -273,6 +289,38 @@ def fixed_report(rankings, count, probe=False):
             raise ValueError("missing live linked owner measurement")
         result[phase] = checked_point(row, last)
         last = row["end_ns"]
+    return result
+
+
+def fixed_work(rankings, count):
+    """Keep timed work separate from byte gauges and the original scoring pass."""
+    import math
+
+    phases = fixed_phases(count)
+    rows = (rankings / "fixed-memory.jsonl").read_text().splitlines()
+    result = {}
+    for (phase, mode), raw in zip(phases, rows, strict=True):
+        row = json.loads(raw)
+        if row["phase"] != phase:
+            raise ValueError("unexpected fixed pass")
+        item = {}
+        if "ordinal_bypasses" in row:
+            item["ordinal_bypasses"] = row["ordinal_bypasses"]
+        if mode:
+            if row["queries"] != 408:
+                raise ValueError("incomplete fixed query cohort")
+            item.update({k: row[k] for k in ("read_ops", "read_bytes", "queries")})
+        if any(type(v) is not int or v < 0 for v in item.values()):
+            raise ValueError("invalid fixed counters")
+        if mode:
+            times = {k: row["latency_ms"][k] for k in ("p50", "p95", "p99", "p100")}
+            if not all(
+                type(v) in (float, int) and math.isfinite(v) and v > 0
+                for v in times.values()
+            ) or sorted(times.values()) != list(times.values()):
+                raise ValueError("invalid fixed timings")
+            item["latency_ms"] = times
+        result[phase] = item
     return result
 
 

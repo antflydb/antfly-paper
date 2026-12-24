@@ -282,7 +282,9 @@ def run_diagnostic(db, queries, gold, args, observe):
         raise ValueError("duplicate queries")
     out = args.out / "effort"
     out.mkdir()
-    if getattr(args, "serving_memory", False) and not args.postcutover_effort:
+    if (
+        getattr(args, "serving_memory", False) or getattr(args, "repeat_default", False)
+    ) and not args.postcutover_effort:
         publish(
             out / "protocol.json",
             dict(

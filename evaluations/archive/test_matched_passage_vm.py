@@ -30,6 +30,7 @@ class ProtocolTests(unittest.TestCase):
                     order=["antfly"],
                     prepared_sha256=FINGERPRINT,
                     pilot=False,
+                    read_iops=6000,
                     queries_sha256=hashlib.sha256(queries.read_bytes()).hexdigest(),
                 )
                 (root / name / "protocol.json").write_text(json.dumps(protocol))
@@ -48,6 +49,11 @@ class ProtocolTests(unittest.TestCase):
             self.assertEqual(actual["p95_change_pct_ci"], [-50, -50])
             self.assertEqual(actual["recall_change_pp_ci"], [25, 25])
             self.assertNotIn("private", json.dumps(actual))
+            p = root / "run" / "protocol.json"
+            p.write_text(json.dumps(dict(protocol, read_iops=300)))
+            with self.assertRaisesRegex(ValueError, "mismatched input"):
+                paired_dense(root / "control", root / "run", queries)
+            p.write_text(json.dumps(protocol))
             (folder / f"{label}.json").write_text(json.dumps(pages, sort_keys=True))
             with self.assertRaises(ValueError):
                 paired_dense(root / "control", root / "run", queries)

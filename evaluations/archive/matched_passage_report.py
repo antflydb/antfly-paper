@@ -165,11 +165,15 @@ def paired_dense(control, candidate, query_file):
     if len(groups) != 90 or len(ids) != 408 or len(set(ids)) != 408:
         raise ValueError("unexpected paired cohort")
 
+    control_protocol = json.loads((control / "protocol.json").read_text())
+
     def series(root):
         p = json.loads((root / "protocol.json").read_text())
         if (
             p["order"] != ["antfly"]
             or p["pilot"]
+            or p["read_iops"] not in (300, 6000)
+            or p["read_iops"] != control_protocol["read_iops"]
             or p["prepared_sha256"] != FINGERPRINT
             or p["queries_sha256"] != hashlib.sha256(raw).hexdigest()
         ):
@@ -260,7 +264,7 @@ def summarize(root, resident=None):
         p["prepared_sha256"] != FINGERPRINT
         or p["guest_cpus"] != 4
         or not 7 * 2**30 < p["guest_memory_bytes"] <= 8 * 2**30
-        or p["read_iops"] != 6000
+        or p["read_iops"] not in (300, 6000)
     ):
         raise ValueError("unexpected corpus or resource envelope")
     if resident is not None and (p["pilot"] or p["order"] != ["antfly"]):
@@ -360,7 +364,7 @@ def summarize(root, resident=None):
                 raise ValueError("expected complete matched memory trial")
             serving["serving_memory_bytes"] = report(rankings)
             if p.get("fixed_memory_passes"):
-                from serving_memory import fixed_report
+                from serving_memory import fixed_report, fixed_work
 
                 serving["fixed_memory_bytes"] = fixed_report(
                     rankings,
@@ -368,9 +372,18 @@ def summarize(root, resident=None):
                     p["measurement_settings"].get("ANTFLY_BENCH_OWNER_ALLOCATIONS")
                     == 1,
                 )
+                serving["fixed_work"] = fixed_work(rankings, p["fixed_memory_passes"])
             serving["replacement_memory"] = ingest_report(
                 folder / "ingest-memory.jsonl", n
             )
+        if p.get("candidate_timing") and (
+            not repeats
+            or p.get("serving_memory")
+            or p.get("fixed_memory_passes")
+            or p["measurement_settings"] != read(folder / "applied.json")
+            or any(k.startswith("ANTFLY_BENCH_") for k in p["measurement_settings"])
+        ):
+            raise ValueError("invalid uninstrumented receipt")
         trials.append(
             dict(
                 **serving,
@@ -407,7 +420,12 @@ def summarize(root, resident=None):
                 serving_and_restart_passed=passed,
             )
         )
-    return {"pilot": p["pilot"], "trials": trials}
+    return {
+        "pilot": p["pilot"],
+        "read_iops": p["read_iops"],
+        "candidate_timing": bool(p.get("candidate_timing")),
+        "trials": trials,
+    }
 
 
 if __name__ == "__main__":

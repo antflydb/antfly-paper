@@ -91,11 +91,31 @@ def memory_settings(args):
         if not 0 <= mib <= 4096:
             raise ValueError("ordinal map budget out of range")
         extra["ANTFLY_DENSE_ORDINAL_MAP_MIB"] = mib
-    if (extra or getattr(args, "fixed_memory_passes", 0)) and not getattr(
+    if getattr(args, "candidate_timing", False):
+        if (
+            not getattr(args, "antfly_dense_candidate", False)
+            or getattr(args, "owner_allocations", False)
+            or getattr(args, "fixed_memory_passes", 0)
+            or getattr(args, "serving_memory", False)
+            or getattr(args, "memory_timeline", False)
+            or getattr(args, "postcutover_effort", False)
+        ):
+            raise ValueError("candidate timing requires an isolated uninstrumented run")
+    elif (extra or getattr(args, "fixed_memory_passes", 0)) and not getattr(
         args, "serving_memory", False
     ):
         raise ValueError("extra diagnostics require serving memory")
     return extra
+
+
+def candidate_settings(args):
+    extra = memory_settings(args)
+    settings = dense_candidate_settings() if args.antfly_dense_candidate else {}
+    if getattr(args, "candidate_timing", False):
+        settings = {
+            k: v for k, v in settings.items() if not k.startswith("ANTFLY_BENCH_")
+        }
+    return settings | extra
 
 
 def candidate_image(image):
@@ -171,8 +191,11 @@ def run(args):
         args.engine != "antfly" or args.pilot or args.antfly_tenant_tables
     ):
         raise ValueError("candidate requires a full Antfly trial with a shared index")
-    settings = dense_candidate_settings() if candidate else {}
-    settings.update(memory_settings(args))
+    settings = candidate_settings(args)
+    timing = getattr(args, "candidate_timing", False)
+    screen = getattr(args, "retained_memory_screen", False)
+    if screen and not serving:
+        raise ValueError("retained screen requires a serving memory trial")
     fixed = getattr(args, "fixed_memory_passes", 0)
     guest = json.loads(docker("info", "--format", "{{json .}}"))
     if (
@@ -223,6 +246,8 @@ def run(args):
             "images": images,
             **({"measurement_settings": settings} if candidate else {}),
             **({"serving_memory": True} if serving else {}),
+            **({"candidate_timing": True} if timing else {}),
+            **({"retained_memory_screen": True} if screen else {}),
             **({"fixed_memory_passes": fixed} if fixed else {}),
             "guest_cpus": guest["NCPU"],
             "guest_memory_bytes": guest["MemTotal"],
@@ -392,6 +417,8 @@ def run(args):
                 client += ["--access", "api_key"]
                 if serving:
                     client.append("--serving-memory")
+                if timing:
+                    client.append("--repeat-default")
                 if fixed:
                     client.extend(["--fixed-memory-passes", str(fixed)])
                 if args.postcutover_effort:
@@ -460,10 +487,28 @@ def run(args):
                     stderr=subprocess.STDOUT,
                 )
             docker("stop", "-t", "30", container)
-            if complete:
+            if complete and not screen:
                 docker("rm", "-v", container)
             else:
                 publish(folder / "retained-container.json", {"id": container})
+        if screen:
+            # Use only the new trial's credentials. The retained source is
+            # stopped and the reader comparison creates a separate copy.
+            with (folder / "screen.log").open("xb") as log:
+                subprocess.run(
+                    [
+                        sys.executable,
+                        "-u",
+                        HERE / "retained_memory_screen.py",
+                        args.out,
+                        args.corpus,
+                        args.workload,
+                    ],
+                    env=env,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    check=True,
+                )
 
 
 if __name__ == "__main__":
@@ -488,6 +533,16 @@ if __name__ == "__main__":
         "--fixed-memory-passes", type=int, choices=range(1, 5), default=0
     )
     parser.add_argument("--owner-allocations", action="store_true")
+    parser.add_argument(
+        "--retained-memory-screen",
+        action="store_true",
+        help="Keep a successful stopped memory trial and compare read settings on a disposable copy",
+    )
+    parser.add_argument(
+        "--candidate-timing",
+        action="store_true",
+        help="Time the local candidate without benchmark flags, profiling or health polling",
+    )
     parser.add_argument("--rss-trim", action="store_true")
     parser.add_argument("--ordinal-map-mib", type=int)
     parser.add_argument(
