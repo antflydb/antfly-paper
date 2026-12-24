@@ -91,6 +91,7 @@ SCRATCH_SWITCHES = (
     "transient_admission",
     "owner_slabs",
     "ordinal_first_fill",
+    "ordinal_scope",
 )
 
 

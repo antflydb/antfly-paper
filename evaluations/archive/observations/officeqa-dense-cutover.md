@@ -1474,3 +1474,46 @@ Throughput through convergence improved by 10.09% in this pair.
 The first dense pass still missed the 795 ms requirement. The restart
 passes cannot substitute for post-ingestion performance. Additional
 profiling is needed before choosing the next intervention.
+
+### First dense pass with owner slabs and first-touch mapping admission
+
+The diagnostic build at `77c4e4dc79` used the 6,000 read IOPS protocol
+with `--antfly-dense-candidate --owner-slabs --ordinal-first-fill`,
+`--serving-memory --memory-timeline --owner-allocations` and
+`--first-dense-profile --fixed-memory-passes 2`. These measurements
+include instrumentation. Use the separate uninstrumented arm for
+throughput decisions.
+
+All 3,901,463 replacement rows were searchable after 4,211.0 seconds.
+The 408 baseline and 8,423 replacement-window requests completed with
+zero drops, errors or ineligible results. First-pass lexical, dense and
+hybrid p95 were 215.9, 1,189.2 and 1,061.3 ms. Their respective recall@20
+values were 13.69%, 27.01% and 30.15%. Dense p50 was 198.9 ms, p99 was
+2,197.0 ms and the maximum was 4,299.3 ms.
+
+| Point in the same process | Anonymous RSS (MiB) | Requested live storage allocations (MiB) |
+| --- | ---: | ---: |
+| Cutover | 3,666 | 2,517 |
+| After lexical | 2,870 | 2,026 |
+| After dense | 3,488 | 2,443 |
+| After hybrid | 3,492 | 2,447 |
+| After two more dense and hybrid passes | 3,560 | 2,509 |
+
+Before restart, dense repeats measured 539.8 and 577.6 ms p95. After
+restart all three passes reproduced all 408 ordered page lists, with
+700.3, 703.0 and 748.5 ms p95. The first pass still failed the latency
+gate.
+
+Across the first 408 dense requests, cached mappings supplied 83.1%
+of requested ordinals. Of the 53 requests taking at least 795 ms, 44
+had a hit rate below 50%. The 335 requests with at least 98% hits had
+304 ms p95. The 52 with less than 2% hits had 1,887 ms p95. HBC child
+expansion also had outliers. These associations alone cannot establish
+the cause of a cache miss or predict the benefit of a change.
+
+The next timing comparison adds `--ordinal-first-fill --ordinal-scope`
+to the owner slab timing arm. The second option limits the primary
+snapshot cache key to memtables which can contribute a mapping or
+tombstone for the index. It keeps the pinned run version and namespace
+in the key. Both switches are opt-in. The timing protocol excludes
+profiling and measures the first dense pass before repeating queries.

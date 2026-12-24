@@ -53,10 +53,10 @@ class ServingMemoryTests(unittest.TestCase):
             },
         )
 
-    def test_ordinal_first_fill_and_owner_slabs_are_independent(self):
+    def test_ordinal_scope_first_fill_and_owner_slabs_are_independent(self):
         args = SimpleNamespace(antfly_dense_candidate=True, candidate_timing=True)
         original = matched_passage_vm.candidate_settings(args)
-        for flag in ("owner_slabs", "ordinal_first_fill"):
+        for flag in ("owner_slabs", "ordinal_first_fill", "ordinal_scope"):
             key = "ANTFLY_EXPERIMENT_" + flag.upper()
             self.assertNotIn(key, original)
             setattr(args, flag, True)
