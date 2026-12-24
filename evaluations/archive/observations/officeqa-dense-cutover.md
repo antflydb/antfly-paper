@@ -1344,3 +1344,58 @@ two-arm ownership check with 8,192 and 16,384 rows. In the 16,384-row
 text-only arm, 256 status polls without writes added 2.0 MiB to the old
 live counter and less than 0.001 MiB on the corrected build. This
 measures accounting accuracy, not resident memory savings.
+
+### First dense pass with corrected allocation accounting
+
+On Antfly v0.3.x revision `86a484f87e` we used `--antfly-dense-candidate` on the
+4-vCPU, 8 GiB VM with 6,000 read IOPS and added `--io-pressure`,
+`--transient-admission`, `--serving-memory`, `--memory-timeline`,
+`--owner-allocations`, `--first-dense-profile` and
+`--fixed-memory-passes 2`. We kept the normal four-bit construction
+and public effort setting. We left the scratch experiments off.
+
+The 3,901,463 replacement rows became searchable in 5,066.516 s
+(770.0 rows/s), 21.27 s after the last acknowledgement. Write p95 was
+296.8 ms. All 408 baseline and 10,134 migration arrivals completed, with
+zero skipped, empty, failed or ineligible responses. Migration p95 was
+168.7 ms. Use unprofiled trials to compare serving speed.
+
+| First pass | p50 (ms) | p95 (ms) | Recall@20 |
+| --- | ---: | ---: | ---: |
+| Lexical | 113 | 169 | 13.817% |
+| Dense with profiling | 712 | 2,697 | 26.0465% |
+| Hybrid | 262 | 870 | 29.4087% |
+
+Two more dense passes before restart took 795.7 and 707.9 ms at p95,
+with 435,514 and 411,638 device reads. After restart the three passes
+took 698.2, 153.4 and 140.4 ms. All three reproduced all 408 ordered
+page lists.
+
+| Boundary | Anonymous RSS (MiB) | Tracked live bytes (MiB) | Live posting blobs (MiB) | LSM cache (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Cutover | 4,683 | 2,142 | 251 | 830 |
+| After lexical | 4,843 | 1,946 | 0 | 1,057 |
+| After dense | 5,417 | 2,532 | 0 | 1,621 |
+| Before restart | 5,839 | 2,543 | 0 | 1,621 |
+| Recovered | 1,344 | 830 | 0 | 494 |
+| First recovered repeat | 2,874 | 1,955 | 0 | 1,621 |
+
+The corrected probe and process RSS measure different populations.
+Subtracting them cannot establish allocator retention. There were 84
+ingestion samples and no failed scrapes. The pressure decision counts
+stopped advancing during search, even though LSM cache occupancy rose.
+This motivates independent sampling with expiry.
+
+The 21 slowest dense requests averaged 2,857 ms in HBC, including
+402 ms in reranking and 14 ms scoring leaves. Ordinal resolution averaged
+422 ms, and mapping hits covered 4.5% of the requested positions in
+this cohort versus 52.5% overall. We did not collect the separate native
+lookup counter during this trial. The remaining HBC time is unattributed.
+
+For each complete stage, the report subtracts the measured duration from
+each matching wall time, floors the remainder at zero and recomputes p95
+over all 408 requests. This optimistic arithmetic holds all other costs
+fixed. Removing ordinal resolution alone leaves 2,427 ms, and removing
+reranking alone leaves 2,328 ms. Neither estimate predicts the effect of
+a cache policy on subsequent requests. Preserve the unmodified first pass
+as the qualification metric.
