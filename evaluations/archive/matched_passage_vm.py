@@ -86,6 +86,9 @@ SCRATCH_SWITCHES = (
     "checkpoint_scratch",
     "query_scratch",
     "file_pressure",
+    "io_pressure",
+    "flex_replay",
+    "transient_admission",
 )
 
 
@@ -101,6 +104,11 @@ def memory_settings(args):
         getattr(args, k, False) for k in SCRATCH_SWITCHES[1:4]
     ):
         raise ValueError("choose phase scratch or individual scratch settings")
+    if getattr(args, "flex_replay", False) and not (
+        getattr(args, "phase_scratch", False)
+        or getattr(args, "construction_scratch", False)
+    ):
+        raise ValueError("adaptive replay windows require construction scratch")
     if getattr(args, "owner_allocations", False):
         extra["ANTFLY_BENCH_OWNER_ALLOCATIONS"] = 1
     if getattr(args, "rss_trim", False):

@@ -38,7 +38,45 @@ DENSE_MEMORY = (
     "probe_idle_resident",
 )
 DOMAINS = ("construction", "checkpoint", "query")
+ORIGINS = (
+    "other",
+    "ingestion",
+    "dense_replay",
+    "text_replay",
+    "checkpoint",
+    "query",
+    "lsm_read",
+    "source",
+)
+POLICY_EVENTS = (
+    "high_memory",
+    "high_io",
+    "low_occupancy",
+    "no_stall",
+    "low_faults",
+    "unavailable",
+    "transient_scan",
+    "transient_first",
+    "reuse",
+    "ramp_admit",
+    "trim_busy",
+    "trim_recent_write",
+    "trim_replay",
+    "trim_io",
+    "trim_paced",
+    "trim_below",
+    "trim_budget",
+    "trim_miss",
+    "trim_released",
+    "smaller_window",
+)
 GAUGES = {
+    **{
+        f"antfly_probe_{size}_{origin}_bytes": f"probe_{size}.{origin}"
+        for origin in ORIGINS
+        for size in ("medium", "large")
+    },
+    "antfly_probe_unclassified_bytes": "probe_unclassified",
     **{
         f'antfly_resource_budgeted_live_bytes{{slice="{s}"}}': "requested." + s
         for s in SLICES
@@ -61,6 +99,8 @@ GAUGES = {
     "antfly_process_malloc_zone_bytes": "malloc_reserved",
 }
 ACTIVITY = {
+    **{f"antfly_memory_{event}_total": event for event in POLICY_EVENTS},
+    "antfly_cache_admission_level": "admission_level",
     **{
         f"antfly_scratch_{s}_{suffix}_total": f"scratch_{s}_{suffix}"
         for s in DOMAINS
@@ -375,6 +415,7 @@ def checked_point(row, last):
     if (
         any(type(x) is not int or x < 0 for x in activity.values())
         or activity.get("file_cache_pressured", 0) > 1
+        or activity.get("admission_level", 0) > 4
     ):
         raise ValueError("invalid scratch or pressure measurement")
     if activity:
@@ -452,3 +493,24 @@ def separate_activity(serving, settings):
         )
     if observations:
         serving["scratch_evidence"] = observations
+    # Require observed decisions. The instantaneous pressure gauge may
+    # have returned to zero by cutover. Never infer use from the CLI alone.
+    evidence = {}
+    for switch, keys in (
+        ("TRANSIENT_ADMISSION", ("transient_scan", "transient_first")),
+        ("IO_PRESSURE", ("high_io",)),
+        ("FLEX_REPLAY", ("smaller_window",)),
+    ):
+        if not settings.get("ANTFLY_EXPERIMENT_" + switch):
+            continue
+        counts = [
+            sample[key]
+            for sample in measurements.values()
+            for key in keys
+            if key in sample
+        ]
+        evidence[switch.lower()] = (
+            "observed" if any(counts) else "unexercised" if counts else "unmeasured"
+        )
+    if evidence:
+        serving["policy_evidence"] = evidence

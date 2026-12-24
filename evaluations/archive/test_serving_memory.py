@@ -53,6 +53,51 @@ class ServingMemoryTests(unittest.TestCase):
             },
         )
 
+    def test_adaptive_memory_policies_and_aggregate_scope_labels(self):
+        args = SimpleNamespace(
+            serving_memory=True,
+            antfly_dense_candidate=True,
+            flex_replay=True,
+            transient_admission=True,
+            io_pressure=True,
+        )
+        with self.assertRaisesRegex(ValueError, "construction"):
+            matched_passage_vm.memory_settings(args)
+        args.construction_scratch = True
+        settings = matched_passage_vm.memory_settings(args)
+        gauges = memory.parse_gauges(
+            metrics()
+            + """antfly_probe_medium_lsm_read_bytes 65536
+antfly_probe_large_checkpoint_bytes 2097152
+antfly_probe_unclassified_bytes 98304
+antfly_probe_medium_unrecognized_bytes 22
+antfly_memory_transient_first_total 102
+antfly_memory_trim_budget_total 38
+antfly_memory_smaller_window_total 0
+antfly_cache_admission_level 2
+"""
+        )
+        with self.assertRaisesRegex(ValueError, "pressure"):
+            memory.checked_point(point(1) | dict(admission_level=5), 0)
+        sample = memory.checked_point(point(1) | gauges, 0)
+        self.assertEqual(65536, sample["probe_medium.lsm_read"])
+        self.assertEqual(2097152, sample["probe_large.checkpoint"])
+        self.assertEqual(98304, sample["probe_unclassified"])
+        self.assertNotIn("probe_medium.unrecognized", sample)
+        serving = {"serving_memory_bytes": {"cutover": sample}}
+        memory.separate_activity(serving, settings)
+        self.assertEqual(
+            38, serving["serving_memory_activity"]["cutover"]["trim_budget"]
+        )
+        self.assertEqual(
+            serving["policy_evidence"],
+            dict(
+                transient_admission="observed",
+                io_pressure="unmeasured",
+                flex_replay="unexercised",
+            ),
+        )
+
     def test_scratch_settings(self):
         args = SimpleNamespace(
             serving_memory=True,
