@@ -137,6 +137,28 @@ antfly_cache_admission_level 2
         self.assertNotIn("dense", old)
         self.assertNotIn("hybrid", old)
 
+    def test_coverage_counts_only_named_scopes_and_preserves_inconsistency(self):
+        row = {
+            f"probe_{size}.{origin}": 0
+            for size in ("medium", "large")
+            for origin in memory.ORIGINS
+        }
+        row.update(probe_medium=200, probe_large=100, probe_unclassified=20)
+        row["probe_medium.other"] = 180
+        row["probe_large.other"] = 100
+        self.assertEqual(0, memory.allocation_coverage(row)["named_fraction"])
+        row["probe_large.other"] = 10
+        self.assertIsNone(memory.allocation_coverage(row)["named_fraction"])
+        row["probe_large.dense_replay"] = 90
+        serving = {"serving_memory_bytes": {"cutover": row}}
+        memory.separate_activity(serving, {})
+        result = serving["allocation_coverage"]["cutover"]
+        self.assertEqual(0.3, result["named_fraction"])
+        self.assertEqual(20, result["unclassified_bytes"])
+        self.assertEqual(190, result["other_scope_bytes"])
+        del row["probe_medium.source"]
+        self.assertIsNone(memory.allocation_coverage(row))
+
     def test_scratch_settings(self):
         args = SimpleNamespace(
             serving_memory=True,

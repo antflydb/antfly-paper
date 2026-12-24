@@ -1262,3 +1262,15 @@ diagnostic run to check whether one-pass reads bypass the cache. Inspect
 pressure, bypass and reuse counts before attributing a change to admission.
 Keep `--flex-replay` separate because a smaller replay window can affect
 tree construction.
+
+### Checking allocation attribution
+
+Inspect `allocation_coverage` at each serving boundary and at the
+replacement peak before interpreting `requested_allocation_changes`.
+The named fraction covers requests above 32 KiB attributed to an explicit
+operation. `other_scope_bytes` means the probe recorded an address without
+a named scope. `unclassified_bytes` means the probe could not track an
+address. An independent counter sample can also disagree with the sum,
+in which case the report leaves the fraction null. Neither category
+establishes a leak. Verify that every exported buffer leaves the tracking
+allocator's ownership when control crosses the storage ABI.

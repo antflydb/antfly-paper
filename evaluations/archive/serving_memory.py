@@ -445,6 +445,8 @@ def ingest_report(path, expected):
             peak = {"rows": rows, "bytes": point}
             if activity:
                 peak["activity"] = activity
+            if coverage := allocation_coverage(point):
+                peak["allocation_coverage"] = coverage
     if not samples:
         raise ValueError("no usable replacement samples")
     return dict(samples=samples, unavailable=unavailable, peak_anonymous=peak)
@@ -464,6 +466,35 @@ def report(rankings):
         result[row["phase"]] = checked_point(row, last)
         last = row["end_ns"]
     return result
+
+
+def allocation_coverage(point):
+    """Distinguish unspecific scopes from addresses missing from the probe."""
+    sizes = ("medium", "large")
+    scoped = [f"probe_{size}.{origin}" for size in sizes for origin in ORIGINS]
+    if (
+        not {*scoped, "probe_medium", "probe_large", "probe_unclassified"}
+        <= point.keys()
+    ):
+        return None
+    total = point["probe_medium"] + point["probe_large"]
+    if not total:
+        return None
+    other = sum(point[f"probe_{size}.other"] for size in sizes)
+    classified = sum(point[key] for key in scoped)
+    named = classified - other
+    missing = point["probe_unclassified"]
+    gap = total - classified - missing
+    # Counters are read independently. An inconsistent snapshot must not
+    # appear to have perfect coverage after rounding or clamping.
+    return {
+        "medium_and_large_bytes": total,
+        "named_scope_bytes": named,
+        "other_scope_bytes": other,
+        "unclassified_bytes": missing,
+        "sampling_gap_bytes": gap,
+        "named_fraction": None if gap else named / total,
+    }
 
 
 def allocation_changes(serving):
@@ -538,6 +569,14 @@ def separate_activity(serving, settings):
         if activity:
             serving[prefix + "_memory_activity"] = activity
             measurements.update(activity)
+    coverage = {
+        name: result
+        for section in ("serving_memory_bytes", "fixed_memory_bytes")
+        for name, row in serving.get(section, {}).items()
+        if (result := allocation_coverage(row))
+    }
+    if coverage:
+        serving["allocation_coverage"] = coverage
     if changes := allocation_changes(serving):
         serving["requested_allocation_changes"] = changes
     observations = {}
