@@ -1399,3 +1399,41 @@ fixed. Removing ordinal resolution alone leaves 2,427 ms, and removing
 reranking alone leaves 2,328 ms. Neither estimate predicts the effect of
 a cache policy on subsequent requests. Preserve the unmodified first pass
 as the qualification metric.
+
+### Uninstrumented pressure policy timing
+
+We compared `4002bd7aec` and `4decf12c5a` with `--antfly-dense-candidate`
+and `--candidate-timing`. The latter added `--io-pressure` and
+`--transient-admission`. Both used the shared layout, the same workload
+and disk cap, and default search effort. The first scored dense pass came
+after lexical queries, with no intervening restart or dense warmup.
+
+| Metric | Candidate control | Pressure and transient admission |
+| --- | ---: | ---: |
+| Last acknowledgement (s) | 3,960.9 | 4,310.2 |
+| Searchable convergence (s) | 3,977.1 | 4,323.1 |
+| Rows/s through convergence | 981.0 | 902.5 |
+| Write p95 (ms) | 197.3 | 241.0 |
+| Replacement-window searches completed / scheduled | 7,955 / 7,955 | 8,647 / 8,647 |
+| First dense p95 (ms) | 1,301.1 | 1,506.1 |
+| Dense recall@20 | 26.11% | 27.50% |
+| Three post-restart dense p95s (ms) | 896, 538, 315 | 946, 932, 1,389 |
+
+The pressure candidate fell short of both the 795 ms target and the
+ingestion requirement. Acknowledged and searchable throughput fell by
+8.11% and 8.00%. The paired dense p95 change was +15.76% (95% interval
++2.43% to +33.74%). Recall changed by +1.40 percentage points
+(−0.68 to +3.55). These intervals resample the 90 questions within this
+pair. They cannot measure run-to-run variance. Keep the treatment experimental.
+
+Both arms passed serving and restart checks. All three restart passes
+matched each arm's own ordered pages on 408/408 queries. Only 26/408
+orderings matched between independently built indexes. The two builds
+differ in code as well as the enabled switches. This comparison cannot
+establish identical rankings on a fixed tree or attribute the observed
+change to a single switch.
+
+The external launcher initially recorded two older scratch switches in
+its expected configuration file. We kept the original receipt, checked
+the command, run protocol and applied configuration against the control
+plus the two pressure settings, and regenerated only the report.
