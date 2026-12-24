@@ -1138,3 +1138,9 @@ pre-restart passes and health polling. It still checks recovery and three
 default-effort repeats. Optional `--ordinal-map-mib` and `--rss-trim` overrides
 are recorded with the applied settings. Keep 300-IOPS stress receipts separate
 from the 6,000-IOPS paper comparison. Paired comparisons require the same cap.
+
+Run `python3 matched_passage_report.py "$ATTRIBUTION" --resident "$ATTRIBUTION/1-antfly/resident.jsonl"`
+after the screen finishes. The trial's `reader_screen` array keeps both
+controls in execution order. It checks configured map budgets and
+recomputes p50, p95 and p99 from each 96-query pass. The report includes
+aggregate I/O and memory counters. It omits the raw request timings.

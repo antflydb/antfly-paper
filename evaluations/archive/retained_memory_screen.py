@@ -1,6 +1,7 @@
 """Screen reader settings after a complete matched trial. Keep all data on the VM."""
 
 import json
+import math
 import os
 import re
 import shutil
@@ -27,6 +28,68 @@ def screen_arms():
         ("rss-trim", dict(base, ANTFLY_EXPERIMENT_RSS_TRIM=1)),
         ("control", base),
     ]
+
+
+def summarize_screen(path):
+    """Export only checked aggregates, keeping the two controls distinct."""
+    from postcutover_effort import percentile
+
+    def read(name):
+        return json.loads((path / name).read_text())
+
+    def counts(row, keys):
+        result = {k: row[k] for k in keys}
+        if any(type(v) is not int or v < 0 for v in result.values()):
+            raise ValueError("invalid reader counters")
+        return result
+
+    arms = screen_arms()
+    if read("phase.json") != {"phase": "complete", "arms": len(arms)}:
+        raise ValueError("incomplete reader screen")
+    summary = []
+    for i, (name, settings) in enumerate(arms):
+        record = read(f"{i}.json")
+        if (record["arm"], record["config"], record["settings"]) != (i, name, settings):
+            raise ValueError("reader setting mismatch")
+        mem = counts(
+            record["memory"],
+            (
+                "RssAnon",
+                "ordinal_forward",
+                "ordinal_reverse",
+                "ordinal_limit",
+                "ordinal_bypasses",
+                "trim_total",
+            ),
+        )
+        expected = settings.get("ANTFLY_DENSE_ORDINAL_MAP_MIB")
+        if (expected is not None and mem["ordinal_limit"] != expected * 2**20) or mem[
+            "ordinal_forward"
+        ] + mem["ordinal_reverse"] > mem["ordinal_limit"]:
+            raise ValueError("reader map budget mismatch")
+        arm = dict(arm=i, config=name, memory=mem)
+        for phase in ("first", "repeat"):
+            measurements = read(f"{i}-{phase}-ms.json")
+            wave = record[phase]
+            if (
+                len(measurements) != 96
+                or wave["count"] != 96
+                or any(
+                    type(x) not in (float, int) or not 0 < x < math.inf
+                    for x in measurements
+                )
+            ):
+                raise ValueError("invalid reader cohort")
+            latency = {
+                f"p{p}_ms": percentile(measurements, p / 100) for p in (50, 95, 99)
+            }
+            if any(wave[k] != v for k, v in latency.items()):
+                raise ValueError("reader latency mismatch")
+            arm[phase] = dict(
+                count=96, **latency, **counts(wave["io"], ("read_ops", "read_bytes"))
+            )
+        summary.append(arm)
+    return summary
 
 
 def read_memory(container, settings):

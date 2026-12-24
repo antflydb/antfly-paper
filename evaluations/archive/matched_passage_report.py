@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import random
+from itertools import pairwise
 from pathlib import Path
 
 from arrival_schedule import TRAFFIC_PROTOCOL
@@ -236,7 +237,7 @@ def dense_residency(samples, lexical_end, dense_end):
         len(rows) < 2
         or rows[0]["t"] - lexical_end > 42
         or dense_end - rows[-1]["t"] > 42
-        or any(not 0 < b["t"] - a["t"] <= 42 for a, b in zip(rows, rows[1:]))
+        or any(not 0 < b["t"] - a["t"] <= 42 for a, b in pairwise(rows))
     ):
         raise ValueError("incomplete dense memory series")
     out = dict(samples=len(rows), sampled_s=rows[-1]["t"] - rows[0]["t"])
@@ -249,7 +250,7 @@ def dense_residency(samples, lexical_end, dense_end):
                 first=values[0], last=values[-1], peak=max(values)
             )
         else:
-            if any(a > b for a, b in zip(values, values[1:])):
+            if any(a > b for a, b in pairwise(values)):
                 raise ValueError("cgroup counters reset during dense pass")
             out[key] = values[-1] - values[0]
     return out
@@ -376,6 +377,12 @@ def summarize(root, resident=None):
             serving["replacement_memory"] = ingest_report(
                 folder / "ingest-memory.jsonl", n
             )
+        if p.get("retained_memory_screen"):
+            from retained_memory_screen import summarize_screen
+
+            if not p.get("serving_memory") or engine != "antfly":
+                raise ValueError("expected a matched reader screen")
+            serving["reader_screen"] = summarize_screen(folder / "screen")
         if p.get("candidate_timing") and (
             not repeats
             or p.get("serving_memory")

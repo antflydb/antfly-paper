@@ -32,6 +32,56 @@ class ScreeningTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "isolated"):
                 vm.candidate_settings(SimpleNamespace(**vars(args), **{k: True}))
 
+    def test_export_requires_all_controls_and_verified_measurements(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            arms = screen.screen_arms()
+            for i, (name, settings) in enumerate(arms):
+                limit = settings.get("ANTFLY_DENSE_ORDINAL_MAP_MIB", 128)
+                memory = dict(
+                    RssAnon=123,
+                    ordinal_forward=0,
+                    ordinal_reverse=0,
+                    ordinal_limit=limit * 2**20,
+                    ordinal_bypasses=10,
+                    trim_total=0,
+                    private=1234,
+                )
+                row = dict(arm=i, config=name, settings=settings, memory=memory)
+                for phase in ("first", "repeat"):
+                    (path / f"{i}-{phase}-ms.json").write_text(
+                        json.dumps(list(range(96, 0, -1)))
+                    )
+                    row[phase] = dict(
+                        count=96,
+                        p50_ms=48,
+                        p95_ms=92,
+                        p99_ms=96,
+                        io=dict(read_ops=10, read_bytes=20, private=1234),
+                    )
+                (path / f"{i}.json").write_text(json.dumps(row))
+            phase = path / "phase.json"
+            phase.write_text(json.dumps(dict(phase="complete", arms=len(arms))))
+            rows = screen.summarize_screen(path)
+            self.assertEqual(len(rows), len(arms))
+            self.assertEqual(rows[0]["first"]["p95_ms"], 92)
+            self.assertNotIn("private", json.dumps(rows))
+            phase.write_text(json.dumps(dict(phase="repeat", arm=6)))
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                screen.summarize_screen(path)
+            phase.write_text(json.dumps(dict(phase="complete", arms=len(arms))))
+            (path / "1-first-ms.json").write_text(json.dumps([1] * 96))
+            with self.assertRaisesRegex(ValueError, "latency"):
+                screen.summarize_screen(path)
+            (path / "1-first-ms.json").write_text(json.dumps([1] * 95))
+            with self.assertRaisesRegex(ValueError, "cohort"):
+                screen.summarize_screen(path)
+            bad = json.loads((path / "1.json").read_text())
+            bad["memory"]["ordinal_limit"] = 0
+            (path / "1.json").write_text(json.dumps(bad))
+            with self.assertRaisesRegex(ValueError, "budget"):
+                screen.summarize_screen(path)
+
     def test_screen_changes_one_setting(self):
         arms = screen.screen_arms()
         self.assertEqual(arms[0], arms[-1])
