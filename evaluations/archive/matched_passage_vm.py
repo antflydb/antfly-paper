@@ -144,6 +144,15 @@ def memory_settings(args):
 
 def candidate_settings(args):
     extra = memory_settings(args)
+    if getattr(args, "base_timing", False):
+        if (
+            not getattr(args, "candidate_timing", False)
+            or extra
+            or getattr(args, "verify_ordinal_control", False)
+            or getattr(args, "first_dense_profile", False)
+        ):
+            raise ValueError("base timing requires a clean uninstrumented candidate")
+        return {}
     settings = dense_candidate_settings() if args.antfly_dense_candidate else {}
     if getattr(args, "candidate_timing", False):
         settings = {
@@ -289,6 +298,7 @@ def run(args):
                 else {}
             ),
             **({"candidate_timing": True} if timing else {}),
+            **({"base_timing": True} if getattr(args, "base_timing", False) else {}),
             **({"verify_ordinal_control": True} if control else {}),
             **({"retained_memory_screen": True} if screen else {}),
             **({"fixed_memory_passes": fixed} if fixed else {}),
@@ -615,6 +625,11 @@ if __name__ == "__main__":
         "--candidate-timing",
         action="store_true",
         help="Time the local candidate without benchmark flags, profiling or health polling",
+    )
+    parser.add_argument(
+        "--base-timing",
+        action="store_true",
+        help="Use the pinned base image with no candidate switches during candidate timing",
     )
     parser.add_argument("--rss-trim", action="store_true")
     for flag in SCRATCH_SWITCHES:

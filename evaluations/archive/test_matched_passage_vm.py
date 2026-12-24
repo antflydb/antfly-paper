@@ -160,6 +160,36 @@ class ProtocolTests(unittest.TestCase):
                     )
                 )
 
+                (old / "protocol.json").write_text(
+                    json.dumps(dict(cfg, base_timing=True, measurement_settings={}))
+                )
+                receipt = compare(measurement_settings=opts | {policy: 1})
+                self.assertTrue(receipt["base_timing"])
+                self.assertEqual(receipt["controls"], sorted([*opts, policy]))
+                with self.assertRaisesRegex(ValueError, "treatment"):
+                    compare(measurement_settings={policy: 1})
+                with self.assertRaisesRegex(ValueError, "treatment"):
+                    compare(base_timing=True)
+
+    def test_base_timing_disallows_every_candidate_setting(self):
+        from types import SimpleNamespace
+
+        from matched_passage_vm import candidate_settings
+
+        args = dict(
+            candidate_timing=True, antfly_dense_candidate=True, base_timing=True
+        )
+        self.assertEqual(candidate_settings(SimpleNamespace(**args)), {})
+        for delta in (
+            dict(candidate_timing=False),
+            dict(phase_scratch=True),
+            dict(verify_ordinal_control=True),
+            dict(first_dense_profile=True),
+            dict(ordinal_map_mib=0),
+        ):
+            with self.assertRaises(ValueError):
+                candidate_settings(SimpleNamespace(**(args | delta)))
+
     def test_dense_repeats_recheck_order_and_never_export_pages(self):
         from matched_passage_report import dense_repeats
 

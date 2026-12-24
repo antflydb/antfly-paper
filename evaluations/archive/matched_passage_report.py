@@ -267,9 +267,11 @@ def matched_memory_timing(control, candidate, query_file):
     switches = {"ANTFLY_EXPERIMENT_" + k.upper() for k in SCRATCH_SWITCHES}
     flags = after["measurement_settings"]
     changed = set(flags) - base.keys()
+    is_base = before.get("base_timing", False)
     if (
-        before["measurement_settings"] != base
-        or not changed
+        after.get("base_timing")
+        or before["measurement_settings"] != ({} if is_base else base)
+        or (not is_base and not changed)
         or not changed <= switches
         or flags != base | dict.fromkeys(changed, 1)
     ):
@@ -278,7 +280,8 @@ def matched_memory_timing(control, candidate, query_file):
     old, new = [summarize(directory)["trials"][0] for directory in (control, candidate)]
     pair = paired_dense(control, candidate, query_file)
     return dict(
-        controls=sorted(changed),
+        controls=sorted(flags if is_base else changed),
+        **({"base_timing": True} if is_base else {}),
         paired_first_dense=pair,
         **memory_outcome(old, new, pair),
     )
@@ -476,6 +479,13 @@ def summarize(root, resident=None):
             if not p.get("serving_memory") or engine != "antfly":
                 raise ValueError("expected a matched reader screen")
             serving["reader_screen"] = summarize_screen(folder / "screen")
+        if p.get("base_timing") and (
+            not p.get("candidate_timing")
+            or p["measurement_settings"]
+            or p.get("verify_ordinal_control")
+            or p.get("first_dense_profile")
+        ):
+            raise ValueError("invalid base receipt")
         if p.get("candidate_timing") and (
             not repeats
             or p.get("serving_memory")
