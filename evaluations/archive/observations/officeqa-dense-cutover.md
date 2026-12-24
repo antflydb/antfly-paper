@@ -1291,3 +1291,56 @@ are unknown. Parent and child timings overlap, so do not add them.
 Compare ordinal cache coverage, posting scoring, exact reads and
 projection time within the slow group. Profiling changes the request and
 response cost. Use a separate `--candidate-timing` run for release gates.
+
+### Combined pressure diagnostic on `70457408d3`
+
+This was a full 6,000-read-IOPS diagnostic with construction, checkpoint and
+query scratch, file and I/O pressure, transient admission and the allocation
+probe. There was no flexible replay or first-pass profiling. Compare it with
+the instrumented control on `4002bd7aec`, which reached 830.6 rows/s.
+Instrumentation changes allocation and timing, so a separate timing control
+is required for release decisions.
+
+All 3,901,463 replacement passages were acknowledged in 5,121.15 s. The
+index reached coverage in 5,128.63 s or 760.7 rows/s, 8.4% below the
+instrumented control. Write p95 was 303.4 ms. All 408 baseline and 10,258
+migration arrivals completed with eligible, nonempty results. Active search
+p95 was 151.8 ms. Baseline through cutover used 21,371,777 device reads
+(158.40 GB) and 452,268 writes (132.00 GB). Filesystem growth peaked at
+29.17 GB and measured 24.08 GB after restart.
+
+| First pass | p50 (ms) | p95 (ms) | p99 (ms) | Maximum (ms) | Recall@20 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Lexical | 115.3 | 174.4 | 224.3 | 430.0 | 13.82% |
+| Dense | 310.7 | 1,120.3 | 1,457.8 | 5,710.0 | 25.76% |
+| Hybrid | 260.3 | 1,065.7 | 1,400.3 | 8,301.2 | 29.32% |
+
+Of the 408 dense requests, 57 took at least 795 ms. The successive
+quarters contributed 23, 13, 10 and 11. Anonymous RSS was 4,411 MiB at
+cutover, 4,971 after dense search and 5,459 before restart. A construction
+scratch request was denied once in the recorded ingestion samples.
+The read-trim counter showed zero bytes released.
+
+The last dense sample and the final pre-restart sample both reported
+4,663 major faults/s and 14,480 file refaults/s. All pressure decision
+counts stayed fixed, yet the first-touch bypass count rose from 178,301
+to 536,300 while reuse admissions rose from 26,454 to 32,198. The two
+additional pre-restart dense passes had p95 of 777.5 and 988.5 ms and
+issued 227,648 and 413,001 device reads. This is evidence that admission
+continued to act on an old sample. It does not isolate why sampling
+stopped or establish the cause of the entire tail.
+
+After restart the server responded at 0.55 s and both recovery probes
+passed by 12.74 s. Three dense repeats reproduced 408/408 ordered page
+lists each with p95 of 783.9, 129.3 and 106.4 ms. The first scored pass
+missed the latency, recall and throughput targets.
+
+The linked diagnostic on this revision could attribute exported response
+buffers to the allocating context after their release by the host, and
+could not read the physical storage archive's thread-local scopes. Do
+not infer a leak or a subsystem breakdown from these requested-byte
+totals. The corrected Linux server on `86a484f87e` passed the synthetic
+two-arm ownership check with 8,192 and 16,384 rows. In the 16,384-row
+text-only arm, 256 status polls without writes added 2.0 MiB to the old
+live counter and less than 0.001 MiB on the corrected build. This
+measures accounting accuracy, not resident memory savings.
