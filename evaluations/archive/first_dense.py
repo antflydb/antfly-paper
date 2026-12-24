@@ -105,6 +105,44 @@ def cohort(rows):
     return report
 
 
+def mapping_latency(rows, times, target_ms=795):
+    """Measure actual wall latency by fraction of requested mappings served.
+
+    Keep rows with missing counters or zero lookups separate from cache misses.
+    A filter can have many more ordinals than another. Classify requests first
+    and count each once, independent of their weight in mapping_hit_fraction.
+    """
+    buckets = {
+        k: [] for k in ("under_02", "02_to_50", "50_to_98", "98_to_100", "unmeasured")
+    }
+    for row, seconds in zip(rows, times, strict=True):
+        n = row.get("ordinal_lookups")
+        hits = row.get("ordinal_cache_hits")
+        if not n or hits is None:
+            label = "unmeasured"
+        elif 100 * hits < 2 * n:
+            label = "under_02"
+        elif hits * 2 < n:
+            label = "02_to_50"
+        elif 100 * hits < 98 * n:
+            label = "50_to_98"
+        else:
+            label = "98_to_100"
+        buckets[label].append(round(seconds * 1e9))
+    return {
+        "target_ms": target_ms,
+        "by_hit_percent": {
+            key: {
+                "requests": len(sample),
+                "at_or_above_target": sum(t >= target_ms * 1000000 for t in sample),
+                "p95_ms": sorted(sample)[math.ceil(len(sample) * 0.95) - 1] / 1e6,
+            }
+            for key, sample in buckets.items()
+            if sample
+        },
+    }
+
+
 def residual_latency(rows, times, target_ms=795):
     """Optimistic arithmetic only. Keep each request's other elapsed time fixed.
 
@@ -159,6 +197,7 @@ def summarize(rankings):
     return dict(
         profiled_requests=sum(bool(r) for r in rows),
         residual_latency=residual_latency(rows, times),
+        mapping_latency=mapping_latency(rows, times),
         all_requests=cohort(rows),
         slowest=cohort([rows[i] for i in tail]),
         first_quarter=cohort(rows[:102]),
