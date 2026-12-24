@@ -1437,3 +1437,40 @@ The external launcher initially recorded two older scratch switches in
 its expected configuration file. We kept the original receipt, checked
 the command, run protocol and applied configuration against the control
 plus the two pressure settings, and regenerated only the report.
+
+### Small allocations in the linked storage owner
+
+On the same uninstrumented timing protocol, v0.3.x revision
+`77c4e4dc79` enabled `--owner-slabs` as its only added memory switch.
+The allocator handles small requests inside the Linux storage context.
+The server can return a slab to the OS when its last allocation is freed.
+This trial kept the default search effort and four-bit cosine HBC.
+
+| Metric | Candidate control `4002bd7aec` | Owner slabs |
+| --- | ---: | ---: |
+| Last acknowledgement (s) | 3,960.9 | 3,609.4 |
+| Searchable convergence (s) | 3,977.1 | 3,612.6 |
+| Rows/s through convergence | 981.0 | 1,080.0 |
+| Write p95 (ms) | 197.3 | 193.4 |
+| Active-index p95 during replacement (ms) | 179.9 | 169.1 |
+| First dense p95 (ms) | 1,301.1 | 1,399.9 |
+| Dense recall@20 | 26.11% | 26.30% |
+| Hybrid p95 (ms) | 1,029.7 | 1,194.7 |
+
+The treatment completed all 408 baseline and 7,226 replacement-window
+reads with no errors, skips or ineligible results. From baseline through
+cutover it issued 13,615,234 reads (112.27 GB) and 422,738 writes
+(123.87 GB). The reported lifetime memory peak at cutover was 7.15 GB,
+which includes file cache. This timing arm did not track anonymous RSS.
+
+First dense p50, p99 and maximum were 265.9, 2,292.7 and 3,276.3 ms.
+The change in dense p95 was +7.60% (paired 95% interval −15.25% to
++28.58%). The recall change was +0.20 percentage points (−1.69 to
++2.04). Only 24 of the 408 ordered page lists matched between builds.
+All 408 matched within the treatment on each restart pass, with p95 of
+678.4, 609.0 and 526.7 ms. The restart checks passed.
+
+Throughput through convergence improved by 10.09% in this pair.
+The first dense pass still missed the 795 ms requirement. The restart
+passes cannot substitute for post-ingestion performance. Additional
+profiling is needed before choosing the next intervention.
