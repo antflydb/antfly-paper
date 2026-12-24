@@ -1565,3 +1565,101 @@ and require the same ordered top 20 distinct pages as the original dense
 pass. Require positive mapping work and no cache hits or window lookups.
 On failure the runner retains the stopped database. The check cannot
 isolate tree construction effects across independent loads.
+
+### Replay scheduling and recall on synthetic data
+
+The durable sequence can advance while Antfly indexes a replay window.
+The HBC policy checks how many new rows are ready, whether catch-up is
+already active and how far the window trails durable writes. Consequently
+an asynchronous build can choose to construct and attach new leaves at
+different points even when the input order and query settings are fixed.
+
+To separate this effect from read-time cache admission, we used the
+standalone Antfly database fixture at `16732c6ce6` on arm64 macOS.
+The fixture inserts a fixed set of rows and then updates all rows once.
+Each revision has eight filtered queries over four-bit cosine HBC with
+128-dimensional synthetic vectors. We counted how many of the 80 exact
+top-ten neighbors appeared in the approximate results at each revision.
+
+| Rows | Replay scheduling | Baseline matches, load / update | Treatment matches, load / update |
+| ---: | --- | --- | --- |
+| 8,192 | Fixed | 63 / 51 twice | 63 / 51 twice |
+| 8,192 | Asynchronous | 60 / 57 then 63 / 51 | 63 / 51 twice |
+| 16,384 | Fixed | 51 / 52 twice | 51 / 52 twice |
+| 16,384 | Asynchronous | 54 / 53 twice | 54 / 53 twice |
+
+Build with `zig build install-memory-cycle-bench -Doptimize=fast -Dstrip=true`
+from the Antfly `zig` directory. Start each arm in a fresh process without
+inherited Antfly settings. Set the following environment variables, replacing
+the row count for the second cohort.
+
+```sh
+export ANTFLY_BENCH_MEMORY_ROWS=8192
+export ANTFLY_BENCH_MEMORY_CYCLES=2
+export ANTFLY_BENCH_MEMORY_FILTERED=1
+export ANTFLY_BENCH_MEMORY_PAIRED=1
+export ANTFLY_EXPERIMENT_DENSE_REPLAY_SUBTREES=1
+export ANTFLY_EXPERIMENT_SNAPSHOT_ORDINAL_WINDOWS=1
+export ANTFLY_EXPERIMENT_ORDINAL_EXPAND=1
+export ANTFLY_EXPERIMENT_ORDINAL_MIB=64
+export ANTFLY_EXPERIMENT_HOT_POSTING_MIB=320
+export ANTFLY_EXPERIMENT_LSM_RELEASE_MIB=128
+```
+
+For fixed replay, also set `ANTFLY_BENCH_MEMORY_TRUTH=1`. This seeds the
+first 64 rows independently and holds back replay for the remaining writes
+until submission ends. For treatment, add `ANTFLY_BENCH_MEMORY_PAGE_CLASS=1`,
+`ANTFLY_BENCH_MEMORY_RECYCLE=1`, `ANTFLY_EXPERIMENT_ORDINAL_FIRST_FILL=1`
+and `ANTFLY_EXPERIMENT_ORDINAL_SCOPE=1`. Use
+`zig-out/bin/memory-cycle-bench --require-no-skips` and take the two
+`memory_paired` records. We ran fixed baseline, fixed treatment, asynchronous
+baseline and asynchronous treatment, then reversed that order.
+
+Within each index the fixture compared two admission levels on the same
+queries. All 256 paired queries preserved ordered IDs and scores.
+Equal neighbor counts across builds alone would not establish ordered
+equality. The small cohorts show sensitivity to replay boundaries. They
+cannot quantify how much of a change in judged OfficeQA page recall
+comes from construction.
+
+### Repeat with the same binary, inputs and settings
+
+Both fresh builds at `933b200150` used the exact same stripped Linux
+executable, 6,000 read IOPS and identical settings. The SHA-256 of the
+binary was `51f2a548a9bc58d3fac03a4f89eb664b6b07645800eee7535de3441bdd7fc109`.
+Each indexed 3,901,463 replacement rows and served all 408 baseline
+requests. The comparison below predates the extra uncached control.
+
+| Metric | First build | Second build |
+| --- | ---: | ---: |
+| Last acknowledgement (s) | 3,434.1 | 3,309.5 |
+| Additional time to coverage (s) | 7.7 | 223.5 |
+| Throughput through coverage (rows/s) | 1,133.6 | 1,104.3 |
+| Write p95 (ms) | 184.0 | 183.7 |
+| Completed during replacement | 6,884 / 6,884 | 7,066 / 7,066 |
+| Serving p95 during replacement (ms) | 96.6 | 89.0 |
+| First lexical p95 (ms) | 206.8 | 203.6 |
+| First dense p50 / p95 / p99 (ms) | 297 / 688 / 2,496 | 706 / 3,206 / 3,709 |
+| Dense requests at or above 795 ms | 18 / 408 | 201 / 408 |
+| Dense recall@20 | 23.60% | 26.23% |
+| First hybrid p95 (ms) | 1,616.3 | 2,458.1 |
+| Hybrid recall@20 | 26.17% | 28.86% |
+| Recovered dense p95 by pass (ms) | 394 / 99 / 99 | 404 / 134 / 104 |
+| Read / write operations through cutover | 11,245,294 / 435,465 | 10,380,059 / 429,759 |
+| Read / write GB through cutover | 101.26 / 125.76 | 89.75 / 122.58 |
+| Peak cgroup GB through cutover | 7.54 | 7.48 |
+| Peak filesystem growth / retained GB | 25.60 / 24.79 | 28.49 / 23.10 |
+| Artifact repair allocation warnings in retained logs | 5 | 7 |
+
+Both builds had zero dropped, empty, erroneous or ineligible serving
+responses. Every recovery pass returned all 408 ordered page lists from
+its own first pass. Page recall therefore stayed constant after restart.
+Between builds, only 19 lists matched. The change in first-pass recall
+was +2.62 percentage points (paired 95% interval +0.03 to +5.81).
+The p95 change was +366% (+207% to +603%). The intervals resample
+questions on these two trees. Neither metric estimates the effect of
+enabling a flag since both runs enabled the same flags.
+
+Neither build met both the recall and latency criteria. The faster
+acknowledgement rate on the second run also hid a longer indexing tail.
+No default change is justified by this pair alone.
