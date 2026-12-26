@@ -7,6 +7,7 @@ container and closing all measurement windows. Raw inputs stay on the host.
 import json
 import re
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 from first_dense import capture
@@ -58,7 +59,7 @@ def control_receipt(settings, data):
     return {k: data[k] for k in ("ordered_page_matches", "ordinal_lookups")}
 
 
-def run(source, folder, corpus, workload):
+def validate_parent(source, folder, marker):
     def read(path):
         return json.loads(path.read_text())
 
@@ -67,7 +68,7 @@ def run(source, folder, corpus, workload):
     if (
         not re.fullmatch("[a-f0-9]{64}", source)
         or not re.fullmatch("sha256:[a-f0-9]{64}", image)
-        or not protocol.get("verify_ordinal_control")
+        or not protocol.get(marker)
         or not protocol.get("candidate_timing")
         or protocol["measurement_settings"] != read(folder / "applied.json")
         or docker(
@@ -90,12 +91,26 @@ def run(source, folder, corpus, workload):
         != source
     ):
         raise RuntimeError("expected the timing subject's sole disposable volume")
-    settings = uncached(protocol["measurement_settings"])
+    return protocol
+
+
+def cohort(folder, corpus, workload):
+    def read(path):
+        return json.loads(path.read_text())
+
     queries = [
         q for q in read(corpus / "queries.json") if q["phase"] == "after-schema-change"
     ]
     expected = read(folder / "rankings/b-after-schema-change-dense.json")
     gold = read(workload / "judgments.json")
+    if len(expected) != 408 or list(expected) != [q["id"] for q in queries]:
+        raise ValueError("incomplete or reordered dense cohort")
+    return queries, expected, gold
+
+
+@contextmanager
+def reader(source, folder, protocol, settings, queries, readers):
+    image = protocol["images"]["antfly"]
     cid = docker(
         "run",
         "-d",
@@ -127,17 +142,24 @@ def run(source, folder, corpus, workload):
         verify_candidate(cid, image, settings)
         check_cap(
             docker("exec", cid, "cat", "/sys/fs/cgroup/io.max"),
-            read(folder / "device.json")["capped_device"],
+            json.loads((folder / "device.json").read_text())["capped_device"],
             protocol["read_iops"],
         )
-        db = open_subject(cid, {}, queries)
-        receipt = dict(settings=settings, **verify_pages(db, queries, gold, expected))
+        yield cid, open_subject(cid, readers, queries)
     finally:
         docker("stop", "-t", "90", cid)
         status = docker("inspect", "-f", "{{.State.ExitCode}}", cid)
         docker("rm", cid)
     if status != "0":
         raise RuntimeError("unclean control shutdown")
+
+
+def run(source, folder, corpus, workload):
+    protocol = validate_parent(source, folder, "verify_ordinal_control")
+    settings = uncached(protocol["measurement_settings"])
+    queries, expected, gold = cohort(folder, corpus, workload)
+    with reader(source, folder, protocol, settings, queries, {}) as (_, db):
+        receipt = dict(settings=settings, **verify_pages(db, queries, gold, expected))
     publish(folder / "ordinal-control.json", receipt)
 
 

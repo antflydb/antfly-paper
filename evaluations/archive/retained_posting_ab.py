@@ -313,6 +313,7 @@ def ordinal_profiles(db, queries, gold, expected, reference, step=17):
     snapshots = 0
     reported = lookups = cache_hits = 0
     windows = partial = detailed = 0
+    ranges = range_probes = 0
     # One request can resolve multiple selections. Attribute a hit to a
     # representation only if all its lookups used the same representation.
     routes = {}
@@ -339,6 +340,12 @@ def ordinal_profiles(db, queries, gold, expected, reference, step=17):
             reported += 1
             lookups += total
             cache_hits += hits
+            n = profile.get("ordinal_range_lookups")
+            if n is not None:
+                if type(n) is not int or not 0 <= n <= total - hits:
+                    raise ValueError("invalid ordinal range counters")
+                ranges += n
+                range_probes += 1
             win = profile.get("ordinal_window_lookups")
             part = profile.get("ordinal_partial_hits")
             if win is not None or part is not None:
@@ -372,6 +379,8 @@ def ordinal_profiles(db, queries, gold, expected, reference, step=17):
         detailed_probes=detailed,
         mapping_routes=routes,
         window_lookups=windows,
+        range_probes=range_probes,
+        range_lookups=ranges,
         partial_hits=partial,
         ordinal_lookups=lookups,
         ordinal_cache_hits=cache_hits,

@@ -316,6 +316,46 @@ def memory_outcome(old, new, pair):
     )
 
 
+def phase_io(path):
+    """Compare adjacent cgroup samples without crossing the restart."""
+    from serving_memory import PHASES
+
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    if [r["phase"] for r in rows] != list(PHASES):
+        raise ValueError("missing or reordered phase samples")
+    gauges = ("RssAnon", "VmRSS", "anon", "file", "peak_bytes")
+    counts = (
+        "read_ops",
+        "write_ops",
+        "read_bytes",
+        "write_bytes",
+        "pgmajfault",
+        "workingset_refault_file",
+    )
+    out = {}
+    prev = None
+    for row in rows:
+        if any(
+            type(row[k]) is not int or row[k] < 0
+            for k in (*counts, *gauges, "start_ns", "end_ns")
+        ):
+            raise ValueError("invalid phase counters")
+        if row["end_ns"] < row["start_ns"] or (
+            prev and prev["end_ns"] > row["start_ns"]
+        ):
+            raise ValueError("invalid phase ordering")
+        phase = row["phase"]
+        item = {k: row[k] for k in gauges}
+        if prev and phase != "recovered":
+            item["delta"] = {k: row[k] - prev[k] for k in counts}
+            if min(item["delta"].values()) < 0:
+                raise ValueError("phase counter reset")
+            item["elapsed_s"] = (row["start_ns"] - prev["end_ns"]) / 1e9
+        out[phase] = item
+        prev = row
+    return out
+
+
 def dense_residency(samples, lexical_end, dense_end):
     """Summarize only samples wholly inside the first timed dense pass.
 
@@ -494,6 +534,19 @@ def summarize(root, resident=None):
             or any(k.startswith("ANTFLY_BENCH_") for k in p["measurement_settings"])
         ):
             raise ValueError("invalid uninstrumented receipt")
+        if "ordinal_timing" in p:
+            from matched_passage_vm import ordinal_settings
+
+            if (
+                not p.get("candidate_timing")
+                or p.get("base_timing")
+                or p.get("verify_ordinal_control")
+                or engine != "antfly"
+                or p["measurement_settings"] != ordinal_settings(p["ordinal_timing"])
+            ):
+                raise ValueError("invalid ordinal timing arm")
+            serving["ordinal_timing"] = p["ordinal_timing"]
+            serving["phase_io"] = phase_io(rankings / "phase-io.jsonl")
         if p.get("verify_ordinal_control"):
             from ordinal_control import control_receipt
 

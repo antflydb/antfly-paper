@@ -41,6 +41,7 @@ STAGES = (
 )
 COUNTS = (
     "ordinal_lookups",
+    "ordinal_range_lookups",
     "ordinal_cache_hits",
     "ordinal_window_lookups",
     "ordinal_partial_hits",
@@ -73,6 +74,10 @@ def capture(response):
         raise ValueError("invalid first-pass counter")
     if result.get("ordinal_cache_hits", 0) > result.get("ordinal_lookups", 0):
         raise ValueError("ordinal hits exceed lookups")
+    if result.get("ordinal_range_lookups", 0) + result.get(
+        "ordinal_cache_hits", 0
+    ) > result.get("ordinal_lookups", 0):
+        raise ValueError("ordinal range positions exceed lookups")
     return result
 
 

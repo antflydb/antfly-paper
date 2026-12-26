@@ -142,8 +142,38 @@ def memory_settings(args):
     return extra
 
 
+ORDINAL_TIMING = {
+    "shipping": (),
+    "expanded-fill": ("EXPAND", "FIRST_FILL"),
+    "interleaved": ("EXPAND", "FIRST_FILL", "INTERLEAVED"),
+    "prefix": ("EXPAND", "FIRST_FILL", "WINDOW_PREFIX"),
+}
+
+
+def ordinal_settings(name):
+    if name not in ORDINAL_TIMING:
+        raise ValueError("unsupported ordinal arm")
+    return {"ANTFLY_EXPERIMENT_ORDINAL_" + k: 1 for k in ORDINAL_TIMING[name]}
+
+
 def candidate_settings(args):
     extra = memory_settings(args)
+    arm = getattr(args, "ordinal_timing", None)
+    if getattr(args, "ordinal_study", False) and arm not in (
+        "expanded-fill",
+        "shipping",
+    ):
+        raise ValueError("the reader study requires a shipping or expanded-fill parent")
+    if arm is not None:
+        if (
+            not getattr(args, "candidate_timing", False)
+            or getattr(args, "base_timing", False)
+            or getattr(args, "verify_ordinal_control", False)
+            or extra
+        ):
+            raise ValueError("ordinal timing requires an isolated candidate")
+        # No shifts to LSM, posting, or ordinal budgets in this comparison.
+        return ordinal_settings(arm)
     if getattr(args, "base_timing", False):
         if (
             not getattr(args, "candidate_timing", False)
@@ -236,6 +266,8 @@ def run(args):
         raise ValueError("candidate requires a full Antfly trial with a shared index")
     settings = candidate_settings(args)
     timing = getattr(args, "candidate_timing", False)
+    arm = getattr(args, "ordinal_timing", None)
+    study = getattr(args, "ordinal_study", False)
     control = getattr(args, "verify_ordinal_control", False)
     if control and not timing:
         raise ValueError("ordinal control follows a full candidate timing run")
@@ -298,6 +330,8 @@ def run(args):
                 else {}
             ),
             **({"candidate_timing": True} if timing else {}),
+            **({"ordinal_timing": arm} if arm else {}),
+            **({"ordinal_study": True} if study else {}),
             **({"base_timing": True} if getattr(args, "base_timing", False) else {}),
             **({"verify_ordinal_control": True} if control else {}),
             **({"retained_memory_screen": True} if screen else {}),
@@ -474,6 +508,8 @@ def run(args):
                         client.append("--first-dense-profile")
                 if timing:
                     client.append("--repeat-default")
+                if arm:
+                    client.append("--phase-io")
                 if fixed:
                     client.extend(["--fixed-memory-passes", str(fixed)])
                 if args.postcutover_effort:
@@ -530,6 +566,15 @@ def run(args):
 
                 publish(folder / "batch-memory.json", collect_batch_counters(container))
             complete = code == 0 and receipt.is_file()
+            if complete and arm:
+                from matched_passage_report import summarize
+
+                # Keep a failed database for diagnosis even when the client
+                # exited normally but a recovered pass changed a ranking.
+                complete = False
+                complete = summarize(args.out)["trials"][0][
+                    "serving_and_restart_passed"
+                ]
             if not complete:
                 raise RuntimeError(
                     f"{engine} failed qualification, inspect private receipts"
@@ -541,17 +586,27 @@ def run(args):
                     stdout=log,
                     stderr=subprocess.STDOUT,
                 )
-            docker("stop", "-t", "90" if control else "30", container)
-            if complete and control:
+            docker("stop", "-t", "90" if control or arm else "30", container)
+            if (
+                complete
+                and arm
+                and docker("inspect", "-f", "{{.State.ExitCode}}", container) != "0"
+            ):
+                publish(folder / "retained-container.json", {"id": container})
+                raise RuntimeError("unclean timing shutdown")
+            if complete and (control or study):
                 # No further timing samples. A failed comparison leaves the
                 # stopped parent and its volume available for diagnosis.
                 try:
-                    with (folder / "ordinal-control.log").open("xb") as log:
+                    script = "ordinal_study" if study else "ordinal_control"
+                    with (folder / (script.replace("_", "-") + ".log")).open(
+                        "xb"
+                    ) as log:
                         subprocess.run(
                             [
                                 sys.executable,
                                 "-u",
-                                HERE / "ordinal_control.py",
+                                HERE / (script + ".py"),
                                 container,
                                 folder,
                                 args.corpus,
@@ -632,6 +687,16 @@ if __name__ == "__main__":
         help="Use the pinned base image with no candidate switches during candidate timing",
     )
     parser.add_argument("--rss-trim", action="store_true")
+    parser.add_argument(
+        "--ordinal-timing",
+        choices=ORDINAL_TIMING,
+        help="Compare only ordinal settings on the shipping configuration",
+    )
+    parser.add_argument(
+        "--ordinal-study",
+        action="store_true",
+        help="Run mirrored same-tree reader trials after timing and recovery",
+    )
     for flag in SCRATCH_SWITCHES:
         parser.add_argument("--" + flag.replace("_", "-"), action="store_true")
     parser.add_argument("--ordinal-map-mib", type=int)

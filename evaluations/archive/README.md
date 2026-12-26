@@ -383,6 +383,29 @@ independent cold starts.
 Container lifetime resource counters include the extra work. Compare the
 original latency receipt separately from this warm diagnostic.
 
+For an isolated ordinal comparison, use the full matched runner with
+`--engine antfly --antfly-dense-candidate --candidate-timing --ordinal-timing shipping`
+and an immutable local image. Use a fresh output directory and
+`--ordinal-timing expanded-fill` to change only the window density threshold
+and admission on the first fill. The cache budgets, search effort and replay
+settings stay at their shipping values. Both runs record process RSS,
+cgroup residency, faults and device I/O between phases. A new counter series
+starts at recovery. The first dense pass after ingestion is the primary
+latency measurement.
+
+Add `--ordinal-study` to either run for a separate comparison after recovery.
+It reopens the disposable volume in both orders and checks each ordered
+candidate and page against the first reader. All 408 responses must also
+match the original top 20 pages and eligibility judgments. Each reader
+executes two unprofiled passes, a 60-second idle interval, and a separate
+profile pass. An ordinal p95 of at least 25 ms or cache coverage below 98%
+on the first expanded-fill profile adds a three-position cursor comparison.
+If some lookups also bypass aligned windows, it adds a prefix comparison.
+Each extra arm changes one setting relative to expanded-fill. The study
+keeps the guest page cache across reader processes. Its intervals resample
+questions with their filter variants together and are conditional on the
+observed runs. Keep individual timings and rankings private.
+
 For post-ingestion memory attribution on a local Antfly candidate image,
 use `--engine antfly --antfly-dense-candidate --memory-timeline --serving-memory`.
 This requires the serving WAL gauges. It binds the health port to loopback,

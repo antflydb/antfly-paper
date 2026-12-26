@@ -460,6 +460,7 @@ def main():
     )
     p.add_argument("--serving-memory", action="store_true")
     p.add_argument("--repeat-default", action="store_true")
+    p.add_argument("--phase-io", action="store_true")
     p.add_argument("--fixed-memory-passes", type=int, choices=range(1, 5), default=0)
     p.add_argument(
         "--postcutover-effort",
@@ -485,6 +486,8 @@ def main():
         )
     if args.profile_latency and (args.engine != "antfly" or args.original_only):
         p.error("latency profiles require an Antfly migration")
+    if args.phase_io and not args.repeat_default:
+        p.error("phase I/O requires matched default repeats")
     if (
         args.postcutover_effort
         or args.antfly_tenant_tables

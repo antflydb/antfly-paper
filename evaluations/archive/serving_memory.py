@@ -250,6 +250,11 @@ def sample(container):
         gauges = parse_gauges(body.decode())
     finally:
         client.close()
+    resident = resident_bytes(docker, container)
+    return dict(start_ns=start, end_ns=time.time_ns(), **resident, **gauges)
+
+
+def resident_bytes(docker, container):
     raw = docker(
         "exec", container, "cat", "/proc/1/status", "/sys/fs/cgroup/memory.stat"
     )
@@ -263,10 +268,25 @@ def sample(container):
             resident[match[1]] = int(match[2])
     if not {"RssAnon", "VmRSS", "anon", "file"} <= resident.keys():
         raise ValueError("missing process or cgroup residency")
-    return dict(start_ns=start, end_ns=time.time_ns(), **resident, **gauges)
+    return resident
 
 
 def boundary(args, phase):
+    if getattr(args, "phase_io", False):
+        # This process does not expose the metrics endpoint. Sample only at
+        # phase boundaries outside the timed requests. Counters reset at restart.
+        from lifecycle import counters
+        from passage_recovery import docker
+
+        point = dict(
+            phase=phase,
+            start_ns=time.time_ns(),
+            **resident_bytes(docker, args.restart_container),
+            **counters(args.restart_container),
+            end_ns=time.time_ns(),
+        )
+        with (args.out / "phase-io.jsonl").open("a") as out:
+            print(json.dumps(point), file=out)
     if not getattr(args, "serving_memory", False):
         return
     if phase not in PHASES:
