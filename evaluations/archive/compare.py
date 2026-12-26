@@ -13,9 +13,18 @@ from pathlib import Path
 
 from arrival_schedule import TRAFFIC_PROTOCOL, arrival_window
 from corpus import MIGRATION_EMBEDDER, archive_embed, chunk_rows
-from engines import MAX_INFLIGHT_READS, Antfly, Lance, OpenSearch, Pg, Vespa
+from engines import (
+    MAX_INFLIGHT_READS,
+    Antfly,
+    Lance,
+    OpenSearch,
+    Pg,
+    TenantTables,
+    Vespa,
+)
 from evidence import fuse, is_pdf_migration, score_pages
 from native_documents import publish
+from serving_memory import boundary
 
 
 def observations(
@@ -29,12 +38,21 @@ def observations(
     channel_times=None,
     require_hits=False,
     pg_timings=None,
+    dense_samples=None,
 ):
     channels = ("lexical", "dense") if mode == "hybrid" else (mode,)
     pages, ranks = {}, []
     for channel in channels:
         started = time.monotonic()
-        if pg_timings is None:
+        if dense_samples is not None:
+            from first_dense import capture
+
+            if mode != "dense" or gen != "b" or pg_timings is not None:
+                raise ValueError("profile requires the replacement dense pass")
+            response = engine.query(query, query[gen], channel, depth, profile=True)
+            hits = [(h["_id"], h["_source"]["page"]) for h in response["hits"]["hits"]]
+            dense_samples.append(capture(response))
+        elif pg_timings is None:
             hits = engine.search(query, query[gen], channel, depth)
         else:
             pg_timings[channel] = {}
@@ -185,8 +203,13 @@ def load(
     live_rows=None,
     batch_size=None,
     batch_log=None,
+    row_limit=None,
+    write_samples=None,
 ):
-    batch = []
+    partitioned = isinstance(engine, TenantTables)
+    if partitioned and row_limit is not None:
+        raise ValueError("tenant layout requires the complete workload")
+    batches = {}
     count = 0
     batch_size = batch_size or (2048 if isinstance(engine, Lance) else 128)
 
@@ -203,6 +226,8 @@ def load(
         else:
             engine.insert(rows)
         elapsed = time.monotonic() - start
+        if write_samples is not None:
+            write_samples.append(elapsed)
         if batch_log is not None:
             timings["write_call_seconds"] = elapsed
             batch_log.write(json.dumps(timings) + "\n")
@@ -216,6 +241,8 @@ def load(
         else migration_rows(path, models, metrics, replacement)
     ):
         for tenant, meta in {**chunk["views"], "public": {}}.items():
+            key = tenant if partitioned else None
+            batch = batches.setdefault(key, [])
             identity = hashlib.sha256(
                 (tenant + "\0" + chunk["id"]).encode()
             ).hexdigest()
@@ -233,17 +260,20 @@ def load(
                     },
                 )
             )
-            if len(batch) == batch_size:
+            if len(batch) == batch_size or count + len(batch) == row_limit:
                 write_batch(batch)
                 count += len(batch)
                 if progress:
                     progress(count)
-                batch = []
-    if batch:
-        write_batch(batch)
-        count += len(batch)
-        if progress:
-            progress(count)
+                if count == row_limit:
+                    return count
+                batches[key] = []
+    for batch in batches.values():
+        if batch:
+            write_batch(batch)
+            count += len(batch)
+            if progress:
+                progress(count)
     return count
 
 
@@ -277,6 +307,17 @@ def replay(
     by_mode = {}
     for mode in modes:
         rankings, times = {}, []
+        dense_samples = (
+            []
+            if (
+                getattr(args, "first_dense_profile", False)
+                and mode == "dense"
+                and gen == "b"
+                and phase == "after-schema-change"
+                and not suffix
+            )
+            else None
+        )
         for q in selected:
             start = time.monotonic()
             rankings[q["id"]] = observations(
@@ -287,10 +328,25 @@ def replay(
                 args.depth,
                 args.k,
                 set(gold[q["id"]]["eligible"]) if phase != "original" else None,
+                dense_samples=dense_samples,
             )
             times.append(time.monotonic() - start)
+        if dense_samples is not None:
+            publish(args.out / "first-dense-profile.json", dense_samples)
         label = f"{gen}-{phase}-{mode}{suffix}"
+        if getattr(args, "retrieval_only", False) or (
+            (
+                getattr(args, "postcutover_effort", False)
+                or getattr(args, "serving_memory", False)
+                or getattr(args, "repeat_default", False)
+            )
+            and gen == "b"
+            and phase == "after-schema-change"
+        ):
+            publish(args.out / (label + "-seconds.json"), times)
         (args.out / (label + ".json")).write_text(json.dumps(rankings))
+        if gen == "b" and phase == "after-schema-change":
+            boundary(args, mode)
         by_mode[label] = {
             "queries": len(times),
             "p95_seconds": sorted(times)[math.ceil(0.95 * len(times)) - 1],
@@ -382,14 +438,70 @@ def main():
         help="replay A with disjunctive English lexemes after timing",
     )
     p.add_argument("--b-batch-size", type=int, choices=(128, 512, 2048))
+    p.add_argument("--pg-layout", choices=("shared", "partitioned"))
+    p.add_argument("--antfly-tenant-tables", action="store_true")
+    p.add_argument("--pg-any-lexeme", action="store_true")
+    p.add_argument("--passage-pilot", action="store_true")
+    p.add_argument(
+        "--retrieval-only",
+        action="store_true",
+        help="score evolved publisher-text A without timing a migration",
+    )
+    p.add_argument(
+        "--restart-container", help="ID of a disposable matched Docker subject"
+    )
+    p.add_argument("--lifecycle", action="store_true")
+    p.add_argument("--lifecycle-container")
     p.add_argument("--profile-latency", action="store_true")
+    p.add_argument(
+        "--first-dense-profile",
+        action="store_true",
+        help="Profile the scored first dense pass in a memory diagnostic only",
+    )
+    p.add_argument("--serving-memory", action="store_true")
+    p.add_argument("--repeat-default", action="store_true")
+    p.add_argument("--phase-io", action="store_true")
+    p.add_argument("--fixed-memory-passes", type=int, choices=range(1, 5), default=0)
+    p.add_argument(
+        "--postcutover-effort",
+        action="store_true",
+        help="After recovery, measure dense effort on frozen passage queries separately",
+    )
     p.add_argument("--application-reader")
     p.add_argument("--pdf-models")
     p.add_argument("--pdf-refs", type=Path)
     p.add_argument("--replay-catalog", type=Path)
     args = p.parse_args()
+    if args.first_dense_profile and not args.serving_memory:
+        p.error("first-pass profiles require serving memory diagnostics")
+    if args.fixed_memory_passes and not args.serving_memory:
+        p.error("fixed passes require serving memory")
+    if args.lifecycle and (
+        not args.retrieval_only
+        or args.qps != 2
+        or bool(args.lifecycle_container) != (args.engine != "lance")
+    ):
+        p.error(
+            "lifecycle requires retrieval-only at 2 qps and a disposable server ID except for Lance"
+        )
     if args.profile_latency and (args.engine != "antfly" or args.original_only):
         p.error("latency profiles require an Antfly migration")
+    if args.phase_io and not args.repeat_default:
+        p.error("phase I/O requires matched default repeats")
+    if (
+        args.postcutover_effort
+        or args.antfly_tenant_tables
+        or args.serving_memory
+        or args.repeat_default
+    ) and (
+        args.engine != "antfly"
+        or not args.restart_container
+        or args.passage_pilot
+        or args.access != "api_key"
+        or args.retrieval_only
+        or args.original_only
+    ):
+        p.error("diagnostics require a full matched Antfly API-key migration")
     if args.b_batch_size and (
         args.engine not in ("antfly", "lance")
         or args.pdf_models
@@ -427,6 +539,9 @@ def run(args, resources, parser):
         raise ValueError("corpus queries and workload judgments disagree")
     args.out.mkdir(parents=True, exist_ok=False)
     pdf_migration = is_pdf_migration(manifest)
+    tenant_tables = getattr(args, "antfly_tenant_tables", False)
+    if tenant_tables and (not pdf_migration or args.pdf_models):
+        parser.error("tenant tables require frozen PDF inputs")
     if pdf_migration and (
         args.migration_models
         or args.original_only
@@ -436,10 +551,37 @@ def run(args, resources, parser):
         parser.error(
             "the representation comparison uses two frozen inputs and a dense-only A"
         )
+    if args.retrieval_only and (
+        pdf_migration
+        or args.original_only
+        or args.migration_models
+        or args.pdf_models
+        or args.postgres_lexical_control
+        or args.b_batch_size
+    ):
+        parser.error(
+            "retrieval refresh requires frozen publisher text and no migration"
+        )
+    if args.restart_container and (
+        not pdf_migration or args.engine not in ("postgres", "antfly")
+    ):
+        parser.error("restart requires a matched passage subject")
+    if (args.pg_layout or args.pg_any_lexeme) and args.engine != "postgres":
+        parser.error("PostgreSQL controls require postgres")
+    if (args.pg_layout or args.passage_pilot) and (
+        not pdf_migration or args.pdf_models
+    ):
+        parser.error("pilot and bulk builds require frozen PDF vectors")
+    if args.passage_pilot and manifest["counts"]["b_rows"] <= 250000:
+        parser.error("pilot requires the full passage inventory")
     a_inputs = args.corpus / "a" if pdf_migration else args.corpus
     b_inputs = args.corpus / "b" if pdf_migration else args.corpus
     a_dim = len(next(chunk_rows(a_inputs))["a"])
-    b_dim = len(next(chunk_rows(b_inputs))["b"]) if not args.original_only else None
+    b_dim = (
+        len(next(chunk_rows(b_inputs))["b"])
+        if not (args.original_only or args.retrieval_only)
+        else None
+    )
     a_modes = ("dense",) if pdf_migration else ("lexical", "dense", "hybrid")
     traffic_mode = "dense" if pdf_migration else "hybrid"
     prefix = "archive" + uuid.uuid4().hex[:10]
@@ -447,7 +589,8 @@ def run(args, resources, parser):
 
     def build(g):
         if args.engine == "antfly":
-            return Antfly(
+            cls = TenantTables if tenant_tables and g == "b" else Antfly
+            return cls(
                 args.endpoint,
                 prefix + g,
                 "write" if pdf_migration or g == "b" else "full_index",
@@ -458,12 +601,29 @@ def run(args, resources, parser):
         if args.engine == "vespa":
             return Vespa(args.endpoint, prefix + g, schemas)
         if args.engine == "postgres":
-            engine = Pg(args.endpoint, prefix + g)
+            if args.pg_layout:
+                from postgres_partition_serving import MigrationPg
+
+                engine = MigrationPg(
+                    args.endpoint,
+                    prefix + g,
+                    partitioned=args.pg_layout == "partitioned",
+                )
+            else:
+                engine = Pg(args.endpoint, prefix + g)
+                engine.match_any_lexeme = args.pg_any_lexeme
             resources.callback(engine.close)
             return engine
         return Lance(args.endpoint, prefix + g)
 
-    a, b = build("a"), build("b")
+    a, b = build("a"), None if args.retrieval_only else build("b")
+    samples = None
+    lifecycle_result = {}
+    if args.lifecycle:
+        import lifecycle
+
+        samples = []
+        begin = lifecycle.counters(args.lifecycle_container)
     a_started = time.monotonic()
     if pdf_migration and isinstance(a, Antfly):
         a.create(a_dim, evolved=True)
@@ -471,7 +631,6 @@ def run(args, resources, parser):
         a.create(a_dim)
         if pdf_migration:
             a.evolve()
-    from pdf_pipeline import live_rows
 
     phase_costs = {"a": Counter(), "b": Counter()}
 
@@ -479,6 +638,8 @@ def run(args, resources, parser):
         if args.pdf_models:
             if not pdf_migration or not args.pdf_refs:
                 raise ValueError("live PDF migration requires pinned sources")
+            from pdf_pipeline import live_rows
+
             return live_rows(
                 g,
                 args.pdf_models,
@@ -508,16 +669,30 @@ def run(args, resources, parser):
 
     cached_pdf = pdf_migration and not args.pdf_models
     report_a = write_progress("a", manifest["counts"]["a_rows"]) if cached_pdf else None
-    report_b = write_progress("b", manifest["counts"]["b_rows"]) if cached_pdf else None
+    expected_b = (
+        (250000 if args.passage_pilot else manifest["counts"]["b_rows"])
+        if pdf_migration
+        else None
+    )
+    report_b = write_progress("b", expected_b) if cached_pdf else None
     count = load(
-        a, a_inputs, "a", pdf_migration, live_rows=source("a"), progress=report_a
+        a,
+        a_inputs,
+        "a",
+        pdf_migration,
+        live_rows=source("a"),
+        progress=report_a,
+        write_samples=samples,
     )
     a.finish()
     if pdf_migration:
         if count != manifest["counts"]["a_rows"]:
             raise ValueError("page-image row count disagrees with the frozen inventory")
         wait_for_indexed_rows(a, count, "A")
+    if args.lifecycle:
+        wait_for_indexed_rows(a, count, "A")
     a_build_seconds = time.monotonic() - a_started
+    boundary(args, "initial_ready")
     if args.original_only:
         wait_for_indexed_rows(a, count, "A")
         results = replay(a, "a", queries, args, "original", gold)
@@ -535,9 +710,13 @@ def run(args, resources, parser):
             )
         )
         return
-    results = replay(a, "a", queries, args, "initial", gold, modes=a_modes)
-    if not pdf_migration:
-        a.evolve()
+    results = (
+        {}
+        if args.retrieval_only
+        else replay(a, "a", queries, args, "initial", gold, modes=a_modes)
+    )
+
+    def populate():
         if (
             a.populate_retention()
             if isinstance(a, Lance)
@@ -546,9 +725,98 @@ def run(args, resources, parser):
             raise ValueError("schema evolution row count changed")
         if not isinstance(a, Lance):
             a.finish()
+
+    if args.lifecycle:
+        loaded = lifecycle.counters(args.lifecycle_container)
+        evolved_started, evolved_finished, indexed, traffic_result = lifecycle.evolve(
+            a, args, queries, gold, count, populate
+        )
+        evolved = lifecycle.counters(args.lifecycle_container)
+        publish(args.out / "insert-seconds.json", samples)
+        lifecycle_result["lifecycle"] = dict(
+            initial_resources=lifecycle.difference(begin, loaded),
+            evolution_resources=lifecycle.difference(loaded, evolved),
+            initial_rows_per_s=count / a_build_seconds,
+            initial_batch_size=2048 if isinstance(a, Lance) else 128,
+            initial_batches=len(samples),
+            initial_write_ms=lifecycle.distribution(samples),
+            concurrent=traffic_result,
+            measurement_scope="embedded process"
+            if isinstance(a, Lance)
+            else "server cgroup",
+        )
+    elif not pdf_migration:
+        evolved_started = time.monotonic()
+        a.evolve()
+        populate()
+    if args.retrieval_only and not args.lifecycle:
+        evolved_finished = time.monotonic()
+        wait_for_indexed_rows(a, count, "A")
+        indexed = time.monotonic()
     results.update(
         replay(a, "a", queries, args, "after-schema-change", gold, modes=a_modes)
     )
+    if args.retrieval_only:
+        from dataset import sha256_file
+
+        if args.lifecycle:
+            lifecycle_result["lifecycle"]["query_resources"] = lifecycle.difference(
+                evolved, lifecycle.counters(args.lifecycle_container)
+            )
+        paths = [
+            args.corpus / "manifest.json",
+            args.corpus / "queries.json",
+            args.workload / "judgments.json",
+        ]
+        paths += (
+            [args.corpus / "chunks.jsonl"]
+            if (args.corpus / "chunks.jsonl").exists()
+            else sorted((args.corpus / "documents").glob("*.jsonl"))
+        )
+        digest = hashlib.sha256()
+        for path in paths:
+            digest.update(bytes.fromhex(sha256_file(path)))
+        if args.lifecycle:
+            # Count the same logical input independently of the engine wire format.
+            class ByteCounter:
+                size = 0
+
+                def insert(self, rows):
+                    for row in rows:
+                        metadata = {k: v for k, v in row.items() if k != "vec"}
+                        self.size += len(
+                            json.dumps(
+                                metadata, ensure_ascii=False, separators=(",", ":")
+                            ).encode()
+                        ) + 4 * len(row["vec"])
+
+            counter = ByteCounter()
+            if load(counter, a_inputs, "a", False) != count:
+                raise ValueError("logical byte count differs")
+            lifecycle_result["lifecycle"]["initial_logical_bytes"] = counter.size
+        publish(
+            args.out / "retrieval.json",
+            dict(
+                engine=args.engine,
+                access=args.access,
+                postgres_any_lexeme=args.pg_any_lexeme,
+                rows=count,
+                k=args.k,
+                depth=args.depth,
+                input_sha256=digest.hexdigest(),
+                **lifecycle_result,
+                load_seconds=dict(
+                    initial_create_load_finish=a_build_seconds,
+                    schema_change_and_population=evolved_finished - evolved_started,
+                    indexed_count_wait=indexed - evolved_finished,
+                    total_to_indexed_count=indexed - a_started,
+                ),
+                results=results,
+            ),
+        )
+        if args.lifecycle:
+            lifecycle.verify(a, args, queries, gold, count)
+        return int(any(cell["quality"]["ineligible"] for cell in results.values()))
     results.update(replay(a, "a", queries, args, "original", gold, modes=a_modes))
     probes = [q for q in queries if q["phase"] == "after-schema-change"]
     if not 1 <= args.readiness_probe_ordinal <= len(probes):
@@ -587,6 +855,11 @@ def run(args, resources, parser):
                 journal=reads,
             )
 
+    if args.restart_container:
+        from passage_recovery import counters
+
+        boundary(args, "before_replacement")
+        before_schedule = counters(args.restart_container)
     with (
         arrival_window() as window,
         ThreadPoolExecutor(1) as pool,
@@ -602,6 +875,7 @@ def run(args, resources, parser):
             "write_call_seconds": 0.0,
         }
         progress = []
+        write_samples = [] if args.restart_container else None
 
         def record_b(count):
             point = [time.monotonic() - start, count]
@@ -635,9 +909,12 @@ def run(args, resources, parser):
                     replacement=manifest.get("embedding_b", MIGRATION_EMBEDDER),
                     batch_size=args.b_batch_size,
                     batch_log=batch_log,
+                    write_samples=write_samples,
                     progress=record_b,
+                    row_limit=expected_b if args.passage_pilot else None,
                 )
-            expected_b = manifest["counts"]["b_rows"] if pdf_migration else count
+            if not pdf_migration:
+                expected_b = count
             if completed != expected_b:
                 raise ValueError("B row acknowledgment count mismatch")
             writes = time.monotonic() - start
@@ -707,8 +984,23 @@ def run(args, resources, parser):
         )
         + "; controller selects generation",
     }
+    if args.restart_container:
+        receipt["write_samples_seconds"] = write_samples
+        receipt["resource_window"] = {
+            "before_baseline": before_schedule,
+            "after_cutover": counters(args.restart_container),
+        }
     if isinstance(a, Pg):
         receipt["postgres_reader_sessions_per_tenant"] = a.reader_pool_size
+    if args.engine == "postgres":
+        receipt.update(
+            postgres_layout=args.pg_layout or "online",
+            postgres_any_lexeme=b.match_any_lexeme,
+        )
+    if args.passage_pilot:
+        receipt.update(
+            pilot=True, scope="first 250000 B rows, exclude from corpus results"
+        )
     if args.b_batch_size:
         receipt["b_batch_size"] = args.b_batch_size
         receipt["after_last_ack_seconds"] = elapsed - writes
@@ -752,8 +1044,14 @@ def run(args, resources, parser):
                 )
             },
         )
-    results.update(replay(b, "b", queries, args, "after-schema-change", gold))
-    if pdf_migration:
+    boundary(args, "cutover")
+    if args.passage_pilot:
+        # Exercise all channels and authorization without scoring a partial corpus.
+        for q in probes[:8]:
+            observations(b, q, "b", "hybrid", args.depth, args.k, eligible[q["id"]])
+    else:
+        results.update(replay(b, "b", queries, args, "after-schema-change", gold))
+    if pdf_migration and not args.passage_pilot:
         results.update(replay(b, "b", queries, args, "original", gold))
     if args.postgres_lexical_control:
         a.match_any_lexeme = True
@@ -769,17 +1067,62 @@ def run(args, resources, parser):
         )
     if isinstance(b, Antfly):
         receipt["antfly_evolved_schema"] = b.schema(evolved=True)
-    (args.out / "result.json").write_text(json.dumps(receipt, indent=2))
+    if isinstance(b, TenantTables):
+        receipt["antfly_b_layout"] = "tenant-tables"
+        receipt["antfly_b_tenant_rows"] = b.acknowledged
+    if args.restart_container:
+        from passage_recovery import restart
+
+        def verify_probe():
+            return [
+                observations(
+                    db,
+                    probe,
+                    g,
+                    "dense",
+                    args.depth,
+                    args.k,
+                    eligible[probe["id"]],
+                    require_hits=True,
+                )
+                for db, g in ((a, "a"), (b, "b"))
+            ]
+
+        if getattr(args, "fixed_memory_passes", 0):
+            from serving_memory import repeat_fixed
+
+            repeat_fixed(args, queries, gold, b, observations)
+        boundary(args, "before_restart")
+        receipt["recovery"] = restart(
+            args.restart_container, (a, b), (count, completed), verify_probe
+        )
+        boundary(args, "recovered")
+    publish(args.out / ("pilot.json" if args.passage_pilot else "result.json"), receipt)
     if args.profile_latency:
         profile_latency_probes(args.out, results, queries, {"a": a, "b": b}, args.depth)
     missed = max(0, receipt["scheduled_arrivals"] - len(observed))
-    return int(
-        bool(
-            missed
-            or any(r.get("error") or r.get("ineligible") for r in baseline + observed)
-            or any(r.get("quality", {}).get("ineligible") for r in results.values())
+    invalid_read = bool(
+        (
+            args.restart_container
+            and not all(receipt["recovery"]["ordered_page_matches"])
         )
+        or any(r.get("ineligible") for r in baseline + observed)
+        or any(r.get("quality", {}).get("ineligible") for r in results.values())
     )
+    # A missed arrival still fails qualification. Keep the warm diagnostic
+    # available when the recovered indexes passed visibility and restart checks.
+    failed = bool(
+        missed or invalid_read or any(r.get("error") for r in baseline + observed)
+    )
+    if (
+        getattr(args, "postcutover_effort", False)
+        or getattr(args, "serving_memory", False)
+        or getattr(args, "repeat_default", False)
+    ) and not invalid_read:
+        from postcutover_effort import run_diagnostic
+
+        run_diagnostic(b, queries, gold, args, observations)
+    return int(failed)
 
 
 if __name__ == "__main__":

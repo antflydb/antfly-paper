@@ -10,6 +10,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from filter_profile import verify_ranking_passes
+from trial_storage import allocated
 
 ROOT = Path(__file__).resolve().parents[2]
 ANT = "ghcr.io/antflydb/antfly@sha256:5df6e5af4ad41c4f8b6b47497ed4618bb738faeac75525a38fa682cba2565d6d"
@@ -21,6 +22,15 @@ VESPA = "vespaengine/vespa@sha256:e6d3943aef86fd3e57cceefc51d3005a3807f22a254383
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--out", required=True, type=Path)
+    p.add_argument(
+        "--retrieval-only",
+        action="store_true",
+        help="refresh evolved publisher-text rankings only",
+    )
+    p.add_argument(
+        "--antfly-image",
+        help="release image pinned by digest for the retrieval refresh",
+    )
     p.add_argument("--client", default="antfly-paper-archive-client")
     p.add_argument(
         "--ocr-weights",
@@ -46,6 +56,15 @@ def main():
         help="shared inputs.json from pdf_vector_compare.py prepare",
     )
     args = p.parse_args()
+    if args.retrieval_only:
+        if not args.corpus or args.managed_weights:
+            p.error("retrieval refresh needs a frozen corpus and no live model")
+        if "antfly" in args.engines and (
+            not args.antfly_image or "@sha256:" not in args.antfly_image
+        ):
+            p.error("pin the released Antfly image by digest")
+    elif args.antfly_image:
+        p.error("--antfly-image is for retrieval refresh")
     if args.pdf_inputs and any(
         (args.corpus, args.workload, args.managed_weights, args.ocr_weights)
     ):
@@ -131,7 +150,7 @@ def main():
                         if not args.corpus and not args.pdf_inputs
                         else []
                     ),
-                    ANT,
+                    args.antfly_image or ANT,
                     "standalone",
                     "--host",
                     "0.0.0.0",
@@ -215,6 +234,15 @@ def main():
                     env=env,
                 )
                 continue
+            extra = []
+            if args.retrieval_only:
+                subject = None if engine == "lance" else server
+                before = allocated(engine, subject, args.out / "lance-data")
+                extra.append("--retrieval-only")
+                if engine == "antfly":
+                    extra.extend(["--access", "api_key"])
+                elif engine == "postgres":
+                    extra.append("--pg-any-lexeme")
             client(
                 network,
                 "compare.py",
@@ -231,8 +259,14 @@ def main():
                 "20" if args.corpus else "1",
                 "--depth",
                 "100" if args.corpus else "5",
+                *extra,
                 env=env,
             )
+            if args.retrieval_only:
+                after = allocated(engine, subject, args.out / "lance-data")
+                (args.out / engine / "storage.json").write_text(
+                    json.dumps(dict(before_bytes=before, after_queries_bytes=after))
+                )
             if args.managed_weights and engine in ("antfly", "postgres"):
                 model_mount = []
                 for model in ("BAAI/bge-small-en-v1.5", "BAAI/bge-small-en"):

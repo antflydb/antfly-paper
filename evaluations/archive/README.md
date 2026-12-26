@@ -331,3 +331,227 @@ python "$EVAL/original_recall.py" --data "$OFFICEQA" --result "$PRIVATE/partitio
 ```
 
 The earlier full-corpus shared-table RLS attempt inserted 290,936 image rows and 3,901,463 passage rows. Its post-cutover lexical replay was deferred. A tenant-role plan selected a parallel sequential scan for a representative query. The owner plan with an explicit tenant predicate used GIN. The RLS attempt has no complete post-cutover latency or quality result. The partition control measures a separate physical design and access policy.
+
+## Matched OfficeQA release qualification
+
+The publisher-text lifecycle and matched passage trials use the released Antfly
+v0.3.12 image (source tag commit `d1030ad86dcd8e123a0b47d0f272fe0e9487c4db`).
+Pin the multi-platform index below. The Linux ARM64 manifest is
+`sha256:488de110c04bb27683f8eee1c6333eb4f1e127b2450b30c471053633b5a22aeb`.
+The release pin applies to these new trials only. Historical receipts retain their
+original versions.
+
+```sh
+RELEASE_DIGEST='ghcr.io/antflydb/antfly@sha256:3085d2deeb4ddab5963bd74a86e53eb3aa24996e480e1b79410cb5b241161302'
+LAYOUT=partitioned
+```
+
+Use the locked PostgreSQL client versions in `../retrieval/requirements.lock` and a dedicated, idle Docker VM. Run the host client from this directory. Keep input data, raw receipts and logs on the approved private host. Use fresh output directories. The passage runner checks the pinned full-corpus fingerprint and hashes every input shard. The backing disk defaults to `/dev/vdb`. Set `--device` when the guest uses another disk.
+
+```sh
+for layout in shared partitioned; do
+  python3 matched_passage_vm.py --corpus "$PDF_VECTORS" --workload "$WORKLOAD" \
+    --engine postgres --pg-layout "$layout" --pilot --out "$OUT/pilot-$layout"
+  python3 matched_passage_report.py "$OUT/pilot-$layout"
+done
+python3 matched_passage_vm.py --corpus "$PDF_VECTORS" --workload "$WORKLOAD" \
+  --engine antfly --antfly-image "$RELEASE_DIGEST" --pilot --out "$OUT/pilot-antfly"
+python3 matched_passage_report.py "$OUT/pilot-antfly"
+```
+
+Before full runs, freeze the PostgreSQL layout, verify the release digest and inspect the pilots for skipped reads, empty results, scope failures and restart failures. Compare both elapsed time through searchable coverage and read latency. Each fresh build includes creation, all committed batches, indexing, and a successful scoped probe. PostgreSQL builds its search indexes after COPY while Antfly indexes asynchronously. Time to last acknowledgement alone omits this difference.
+
+```sh
+python3 matched_passage_vm.py --corpus "$PDF_VECTORS" --workload "$WORKLOAD" \
+  --pg-layout "$LAYOUT" --antfly-image "$RELEASE_DIGEST" --out "$OUT/full"
+python3 matched_passage_report.py "$OUT/full"
+```
+
+### Dense search effort after cutover
+
+See the [matched full-corpus dense comparison](observations/officeqa-dense-cutover.md) for first-pass and repeat measurements.
+
+For a separate Antfly diagnostic, use a fresh output directory and add
+`--engine antfly --postcutover-effort` to the full run. The runner first
+records the usual migration, cutover, search and restart results with the
+server default. It then repeats the 408 dense queries three times with the
+same settings on the recovered database before sweeping effort. See
+`rankings/effort/repeats.json` for page order agreement with the first
+post-cutover pass, latency by filter and container I/O per repeat. A restart
+does not clear the guest page cache. These are successive passes, not
+independent cold starts.
+Container lifetime resource counters include the extra work. Compare the
+original latency receipt separately from this warm diagnostic.
+
+For an isolated ordinal comparison, use the full matched runner with
+`--engine antfly --antfly-dense-candidate --candidate-timing --ordinal-timing shipping`
+and an immutable local image. Use a fresh output directory and
+`--ordinal-timing expanded-fill` to change only the window density threshold
+and admission on the first fill. The cache budgets, search effort and replay
+settings stay at their shipping values. Both runs record process RSS,
+cgroup residency, faults and device I/O between phases. A new counter series
+starts at recovery. The first dense pass after ingestion is the primary
+latency measurement.
+
+Add `--ordinal-study` to either run for a separate comparison after recovery.
+It reopens the disposable volume in both orders and checks each ordered
+candidate and page against the first reader. All 408 responses must also
+match the original top 20 pages and eligibility judgments. Each reader
+executes two unprofiled passes, a 60-second idle interval, and a separate
+profile pass. An ordinal p95 of at least 25 ms or cache coverage below 98%
+on the first expanded-fill profile adds a three-position cursor comparison.
+If some lookups also bypass aligned windows, it adds a prefix comparison.
+Each extra arm changes one setting relative to expanded-fill. The study
+keeps the guest page cache across reader processes. Its intervals resample
+questions with their filter variants together and are conditional on the
+observed runs. Keep individual timings and rankings private.
+
+For post-ingestion memory attribution on a local Antfly candidate image,
+use `--engine antfly --antfly-dense-candidate --memory-timeline --serving-memory`.
+This requires the serving WAL gauges. It binds the health port to loopback,
+samples replacement progress approximately once a minute and records
+process, cgroup, WAL and cache counters between passes. The recovered
+database runs three default-effort dense repeats. Add `--postcutover-effort`
+only for an additional effort sweep. Keep all raw receipts on the trial host.
+The matched report checks the phase order, WAL accounting and all 408 ordered
+page lists per repeat. Its peak sample uses the counters observed together
+at the highest sampled anonymous process RSS. Resource charges, allocations
+and physical residency can overlap and must be compared separately.
+The cumulative trim counter resets on process restart. After all timed
+passes the runner extracts available HBC and posting counters from sampled
+text batches into `batch-memory.json`. A missing series means no matching
+records were retained. The last batch sample may precede cutover, and
+per-field maxima can occur at different times.
+
+The sweep groups all variants of a normalized question together. It orders
+the groups by SHA-256 of the normalized question and uses the first fifth
+for calibration. It tests the default and eight lower effort settings,
+then freezes up to two alternatives before scoring the remaining groups.
+One candidate prioritizes speed within half a percentage point of the
+default's calibration recall. The other prioritizes recall below the
+historical PostgreSQL p95 of 795.27 ms. If a constraint has no qualifying
+point the runner tests the highest-recall or fastest alternative, respectively.
+
+Read `rankings/effort/selection.json` and `rankings/effort/result.json`
+on the private host. The held-out interval resamples question groups.
+The full replay includes the calibration set and alternates the first
+setting across queries. A second warm pass in `serial.json` runs each
+setting separately in the original query order and checks page rankings
+against the interleaved run. Validate any chosen setting on a fresh cutover
+before drawing a performance conclusion against another engine.
+
+`profiles.json` samples the median, p95, p99 and slowest default requests
+in each filter group. `projection.json` repeats those probes with page
+projection and IDs alone, alternates which goes first and requires identical
+ordered IDs. These profiled requests are outside the timing runs. Container
+counters include background activity. The difference between the two arms
+estimates incremental projection cost and cannot attribute all primary-store
+reads to projection. Keep the raw profiles on the benchmark machine.
+
+Use `python3 dense_passage_groups.py --corpus "$CORPUS" --workload "$WORKLOAD" --rankings "$RANKINGS"`
+on that host to compare the complete dense passes by eligible passage count.
+This sums each eligible document's chunks once within the query tenant.
+The denominator is the total row count across all tenant views. The tail
+count includes queries at or above the overall p95 for that pass.
+
+For a separate physical-layout comparison, add `--antfly-tenant-tables`
+to a fresh Antfly run. Generation A stays shared. Generation B uses three
+one-shard tables, one per benchmark tenant. The client batches 128 rows
+per table, routes by tenant, and uses a table-specific API key with the
+original row policy. All three tables must reach their own acknowledged
+counts on both indexes. This changes tree construction and application
+routing. Compare recall alongside latency and account for the extra tables.
+
+For a separate read sample on an isolated Linux benchmark disk, an operator
+with access to the guest's tracefs can run
+`python3 passage_read_mix.py "$DISPOSABLE_VOLUME_ID" 30` inside the guest.
+The script restricts its transient trace instance to reads on the backing
+disk and classifies requests against stable extents of that Docker volume.
+It prints aggregate counters. Compare issued reads to completions with
+allowance for in-flight requests. Report the unmapped fraction and the
+sample window. Keep this instrumentation outside the scored run.
+
+The separate publisher-text refresh uses the original five-engine cohort, with no model calls. Use a Docker host with the repository, inputs and output mounted into the guest. The PostgreSQL adapter uses disjunctive English lexemes. Antfly uses scoped API keys. The scorer rejects mixed historical and refreshed cohorts.
+
+```sh
+python3 qualify.py --corpus "$PUBLISHER_VECTORS" --workload "$WORKLOAD" \
+  --retrieval-only --antfly-image "$RELEASE_DIGEST" --out "$OUT/retrieval"
+python3 compare_receipts.py --workload "$WORKLOAD" \
+  --run antfly "$OUT/retrieval/antfly" --run postgres "$OUT/retrieval/postgres" \
+  --run opensearch "$OUT/retrieval/opensearch" --run vespa "$OUT/retrieval/vespa" \
+  --run lance "$OUT/retrieval/lance"
+```
+
+### Comparing performance receipts
+
+The retrieval refresh times initial create/load/finish, schema evolution and population,
+then the remaining indexed-count wait. Each adapter checks its own counts. These checks
+do not prove every document is searchable. Each channel runs sequentially across the
+same evolved variants. The private timing arrays include client work such as eligibility
+checks, page projection and hybrid fusion. The public audit exports nearest-rank
+p50/p95/p99/max and recall by channel. Embedded LanceDB and networked deployments
+have different overheads. These timings do not measure concurrent throughput.
+
+The matched passage report separates initial readiness, replacement write calls
+(including retries), last acknowledgement, searchable coverage plus the positive probe,
+and cutover. It reports the scheduled read distribution, drops and errors separately.
+Device bytes and operations cover baseline through cutover. Peak cgroup memory covers
+the container lifetime up to cutover.
+
+Disk footprints use allocated KiB from du, converted to bytes. Measure before loading
+and after retrieval, or after verified restart with both generations retained in the
+passage trial. The roots include PostgreSQL cluster files and WAL, Antfly's data
+directory, OpenSearch data, Vespa var and the LanceDB database respectively. This is
+deployment footprint at that instant, not compacted index size. The matched guest
+also samples filesystem usage every 15 seconds. Its peak growth can include unrelated
+filesystem activity and miss short spikes. Missing measurements stay null. Never
+substitute cumulative bytes written for retained size.
+
+### Five-engine performance and recovery
+
+Use an idle Docker host and a fresh output directory. Run the host Python client
+with the pinned retrieval dependencies. A separate interpreter for LanceDB can
+be selected with `--lance-python`. Keep the input and output directories private.
+
+```sh
+python3 qualify_lifecycle.py --engines postgres opensearch vespa lance antfly \
+  --corpus "$PUBLISHER_VECTORS" --workload "$WORKLOAD" \
+  --antfly-image "$RELEASE_DIGEST" --out "$OUT/lifecycle"
+python3 compare_receipts.py --workload "$WORKLOAD" \
+  --run postgres "$OUT/lifecycle/postgres" --run antfly "$OUT/lifecycle/antfly" \
+  --run vespa "$OUT/lifecycle/vespa" --run lance "$OUT/lifecycle/lance" \
+  --run opensearch "$OUT/lifecycle/opensearch"
+```
+
+1. Create A and load the same tenant-expanded publisher chunks. Time insert calls
+   and report rows/s through index finish and count verification. The server adapters
+   submit 128 rows per call to the adapter. Vespa sends one request per row.
+   Embedded LanceDB adds 2,048 rows per call. Antfly uses full_index here and
+   write for the separate passage migration. Batch percentiles describe these
+   adapter settings and do not imply equivalent durability barriers.
+2. Schedule hybrid reads using the initial filters at two arrivals per second
+   with eight slots while evolving the schema and populating retention metadata.
+   Each query checks candidate eligibility. Count drops, errors and empty results.
+   Completed reads per second include drain time. This is a fixed offered load.
+   Different update durations expose different numbers of repeated queries.
+3. After count verification, drain concurrent reads and replay the evolved filters
+   sequentially. Report recall and latency by channel separately from live traffic.
+4. Restart the disposable server or reopen LanceDB in a fresh interpreter. Compare
+   counts and ordered dense page IDs for the first evolved query per tenant.
+   Verification time starts after shutdown and includes client reconnection.
+   Record SIGTERM exit 143 separately for OpenSearch and Vespa. This checks
+   planned restart behavior only. A failed server trial retains its container.
+
+The resource windows cover initial creation through indexed count, evolution
+through concurrent drain, and sequential retrieval. Linux server metrics sum
+cgroup v2 I/O counters and measure CPU seconds and lifetime peak memory.
+Embedded metrics include the client process, its peak RSS and OS-accounted
+disk bytes. Per-operation counts are unavailable for the embedded process.
+Cache hits, deferred writeback and storage layers affect these counters.
+Initial write amplification divides accounted write bytes by logical input
+bytes (compact UTF-8 JSON metadata including identity and body, plus four
+bytes per vector coordinate). It excludes later background writes. Peak disk
+growth samples the underlying filesystem, including other activity, every
+15 seconds. Allocated bytes per row use the whole data directory after restart.
+Neither footprint implies a fully compacted index. The audit rejects mixing
+lifecycle trials with the earlier sequential-only refresh.
