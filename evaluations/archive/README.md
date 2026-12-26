@@ -406,6 +406,19 @@ keeps the guest page cache across reader processes. Its intervals resample
 questions with their filter variants together and are conditional on the
 observed runs. Keep individual timings and rankings private.
 
+Alternatively, use `--idle-after-timing` with `--ordinal-timing shipping`.
+After the shipping process stops, a separate process opens the same
+disposable volume with maintenance tracing. It runs the 408 dense
+queries before and after five minutes without client requests, followed
+by an immediate repeat. Keep the worker trace on the private host. Use
+the Antfly benchmark helper `passage_transition_io.maintenance_summary`
+with `bounds` from `idle-after-timing.json`, prefixing each retained
+JSON line in `worker-io.jsonl` with `maintenance_io `. Check the recorded
+and rejected span counts before interpreting the totals. Its whole-worker intervals
+use the guest clock. Threads can emit overlapping spans and their
+charged bytes overlap device counters. Missing events cannot establish
+that a worker incurred no I/O.
+
 For post-ingestion memory attribution on a local Antfly candidate image,
 use `--engine antfly --antfly-dense-candidate --memory-timeline --serving-memory`.
 This requires the serving WAL gauges. It binds the health port to loopback,

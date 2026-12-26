@@ -159,6 +159,10 @@ def ordinal_settings(name):
 def candidate_settings(args):
     extra = memory_settings(args)
     arm = getattr(args, "ordinal_timing", None)
+    if getattr(args, "idle_after_timing", False) and (
+        arm != "shipping" or getattr(args, "ordinal_study", False)
+    ):
+        raise ValueError("idle diagnostics require a separate shipping trial")
     if getattr(args, "ordinal_study", False) and arm not in (
         "expanded-fill",
         "shipping",
@@ -268,6 +272,7 @@ def run(args):
     timing = getattr(args, "candidate_timing", False)
     arm = getattr(args, "ordinal_timing", None)
     study = getattr(args, "ordinal_study", False)
+    idle = getattr(args, "idle_after_timing", False)
     control = getattr(args, "verify_ordinal_control", False)
     if control and not timing:
         raise ValueError("ordinal control follows a full candidate timing run")
@@ -332,6 +337,7 @@ def run(args):
             **({"candidate_timing": True} if timing else {}),
             **({"ordinal_timing": arm} if arm else {}),
             **({"ordinal_study": True} if study else {}),
+            **({"idle_after_timing": True} if idle else {}),
             **({"base_timing": True} if getattr(args, "base_timing", False) else {}),
             **({"verify_ordinal_control": True} if control else {}),
             **({"retained_memory_screen": True} if screen else {}),
@@ -594,11 +600,15 @@ def run(args):
             ):
                 publish(folder / "retained-container.json", {"id": container})
                 raise RuntimeError("unclean timing shutdown")
-            if complete and (control or study):
+            if complete and (control or study or idle):
                 # No further timing samples. A failed comparison leaves the
                 # stopped parent and its volume available for diagnosis.
                 try:
-                    script = "ordinal_study" if study else "ordinal_control"
+                    script = "ordinal_control"
+                    if study:
+                        script = "ordinal_study"
+                    if idle:
+                        script = "idle_after_timing"
                     with (folder / (script.replace("_", "-") + ".log")).open(
                         "xb"
                     ) as log:
@@ -687,6 +697,11 @@ if __name__ == "__main__":
         help="Use the pinned base image with no candidate switches during candidate timing",
     )
     parser.add_argument("--rss-trim", action="store_true")
+    parser.add_argument(
+        "--idle-after-timing",
+        action="store_true",
+        help="After clean shipping timing, isolate five minutes of maintenance on a separate reader",
+    )
     parser.add_argument(
         "--ordinal-timing",
         choices=ORDINAL_TIMING,
